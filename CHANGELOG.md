@@ -13,6 +13,7 @@
 ### Bug Fixes
 
 - Preserve Phoenix LiveView fine-grained change tracking in `LiveVue.SharedPropsView` by generating `assigns[:key]` access expressions instead of `get_in(assigns, ...)`.
+- Remove deprecated default arguments from `LiveVue.Encoder.encode/2` protocol definition for clean Elixir 1.20+ compilation (`Encoder.encode(value, opts)`).
 - Fix `calculate_props_diff/2` crashes when `assigns.__changed__` contains unencodable structs from expression props ([#160](https://github.com/Valian/live_vue/issues/160)) or nested structs inside newly added maps/lists.
 - Unmount Vue app instances immediately in `VueHook.destroyed()` when detached from the DOM to prevent memory leaks ([#142](https://github.com/Valian/live_vue/issues/142)), and deduplicate repeated diff attributes in `VueHook.updated()`.
 

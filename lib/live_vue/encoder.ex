@@ -77,7 +77,7 @@ defprotocol LiveVue.Encoder do
   Encodes a value to one of the primitive types.
   """
   @spec encode(t, opts) :: any()
-  def encode(value, opts \\ [])
+  def encode(value, opts)
 end
 
 # Primitive types that are already JSON serializable

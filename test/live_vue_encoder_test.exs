@@ -8,58 +8,58 @@ defmodule LiveVue.EncoderTest do
 
   describe "primitive types" do
     test "encodes integers" do
-      assert Encoder.encode(42) == 42
-      assert Encoder.encode(0) == 0
-      assert Encoder.encode(-123) == -123
+      assert Encoder.encode(42, []) == 42
+      assert Encoder.encode(0, []) == 0
+      assert Encoder.encode(-123, []) == -123
     end
 
     test "encodes floats" do
-      assert Encoder.encode(3.14) == 3.14
-      assert Encoder.encode(0.0) == 0.0
-      assert Encoder.encode(-2.5) == -2.5
+      assert Encoder.encode(3.14, []) == 3.14
+      assert Encoder.encode(0.0, []) == 0.0
+      assert Encoder.encode(-2.5, []) == -2.5
     end
 
     test "encodes strings" do
-      assert Encoder.encode("hello") == "hello"
-      assert Encoder.encode("") == ""
-      assert Encoder.encode("with spaces") == "with spaces"
+      assert Encoder.encode("hello", []) == "hello"
+      assert Encoder.encode("", []) == ""
+      assert Encoder.encode("with spaces", []) == "with spaces"
     end
 
     test "encodes booleans and nil" do
-      assert Encoder.encode(true) == true
-      assert Encoder.encode(false) == false
-      assert Encoder.encode(nil) == nil
+      assert Encoder.encode(true, []) == true
+      assert Encoder.encode(false, []) == false
+      assert Encoder.encode(nil, []) == nil
     end
 
     test "encodes atoms as atoms" do
-      assert Encoder.encode(:hello) == :hello
-      assert Encoder.encode(:world) == :world
-      assert Encoder.encode(:"with spaces") == :"with spaces"
+      assert Encoder.encode(:hello, []) == :hello
+      assert Encoder.encode(:world, []) == :world
+      assert Encoder.encode(:"with spaces", []) == :"with spaces"
     end
   end
 
   describe "complex types" do
     test "encodes lists recursively" do
-      assert Encoder.encode([1, 2, 3]) == [1, 2, 3]
-      assert Encoder.encode(["a", "b", "c"]) == ["a", "b", "c"]
-      assert Encoder.encode([]) == []
+      assert Encoder.encode([1, 2, 3], []) == [1, 2, 3]
+      assert Encoder.encode(["a", "b", "c"], []) == ["a", "b", "c"]
+      assert Encoder.encode([], []) == []
 
       # Test nested lists
-      assert Encoder.encode([1, [2, 3], 4]) == [1, [2, 3], 4]
+      assert Encoder.encode([1, [2, 3], 4], []) == [1, [2, 3], 4]
 
       # Test mixed types
-      assert Encoder.encode([1, "hello", :world, true]) == [1, "hello", :world, true]
+      assert Encoder.encode([1, "hello", :world, true], []) == [1, "hello", :world, true]
     end
 
     test "encodes maps recursively" do
-      assert Encoder.encode(%{a: 1, b: 2}) == %{a: 1, b: 2}
-      assert Encoder.encode(%{}) == %{}
+      assert Encoder.encode(%{a: 1, b: 2}, []) == %{a: 1, b: 2}
+      assert Encoder.encode(%{}, []) == %{}
 
       # Test string keys
-      assert Encoder.encode(%{"a" => 1, "b" => 2}) == %{"a" => 1, "b" => 2}
+      assert Encoder.encode(%{"a" => 1, "b" => 2}, []) == %{"a" => 1, "b" => 2}
 
       # Test mixed key types
-      assert Encoder.encode(%{:a => 1, "b" => 2}) == %{:a => 1, "b" => 2}
+      assert Encoder.encode(%{:a => 1, "b" => 2}, []) == %{:a => 1, "b" => 2}
 
       # Test nested maps
       nested = %{
@@ -72,7 +72,7 @@ defmodule LiveVue.EncoderTest do
         items: [1, 2, 3]
       }
 
-      assert Encoder.encode(nested) == expected
+      assert Encoder.encode(nested, []) == expected
     end
   end
 
@@ -152,7 +152,7 @@ defmodule LiveVue.EncoderTest do
         email: "john@example.com"
       }
 
-      assert Encoder.encode(user) == expected
+      assert Encoder.encode(user, []) == expected
     end
 
     test "encodes structs with nil values" do
@@ -164,12 +164,12 @@ defmodule LiveVue.EncoderTest do
         email: "john@example.com"
       }
 
-      assert Encoder.encode(user) == expected
+      assert Encoder.encode(user, []) == expected
     end
 
     test "structs are fully converted to maps (no __struct__ field)" do
       user = %TestUser{name: "John", age: 30, email: "john@example.com"}
-      encoded = Encoder.encode(user)
+      encoded = Encoder.encode(user, [])
 
       refute Map.has_key?(encoded, :__struct__)
       refute Map.has_key?(encoded, "__struct__")
@@ -188,7 +188,7 @@ defmodule LiveVue.EncoderTest do
         balance: 1000
       }
 
-      assert Encoder.encode(account) == expected
+      assert Encoder.encode(account, []) == expected
     end
 
     test "encodes structs in lists" do
@@ -202,7 +202,7 @@ defmodule LiveVue.EncoderTest do
         %{name: "Jane", age: 25, email: "jane@example.com"}
       ]
 
-      assert Encoder.encode(users) == expected
+      assert Encoder.encode(users, []) == expected
     end
 
     test "encodes structs in maps" do
@@ -216,7 +216,7 @@ defmodule LiveVue.EncoderTest do
         user: %{name: "Jane", age: 25, email: "jane@example.com"}
       }
 
-      assert Encoder.encode(data) == expected
+      assert Encoder.encode(data, []) == expected
     end
   end
 
@@ -256,20 +256,20 @@ defmodule LiveVue.EncoderTest do
         }
       }
 
-      assert Encoder.encode(company) == expected
+      assert Encoder.encode(company, []) == expected
     end
   end
 
   describe "edge cases" do
     test "handles empty structs" do
-      assert Encoder.encode(%EmptyStruct{}) == %{}
+      assert Encoder.encode(%EmptyStruct{}, []) == %{}
     end
 
     test "handles structs with atom values" do
       struct = %AtomStruct{status: :active, type: :premium}
       expected = %{status: :active, type: :premium}
 
-      assert Encoder.encode(struct) == expected
+      assert Encoder.encode(struct, []) == expected
     end
   end
 
@@ -283,7 +283,7 @@ defmodule LiveVue.EncoderTest do
         email: "john@example.com"
       }
 
-      assert Encoder.encode(user) == expected
+      assert Encoder.encode(user, []) == expected
     end
 
     test "derives encoder with only specified fields" do
@@ -294,7 +294,7 @@ defmodule LiveVue.EncoderTest do
         age: 30
       }
 
-      assert Encoder.encode(user) == expected
+      assert Encoder.encode(user, []) == expected
     end
 
     test "derives encoder excluding specified fields" do
@@ -306,14 +306,14 @@ defmodule LiveVue.EncoderTest do
         email: "john@example.com"
       }
 
-      assert Encoder.encode(user) == expected
+      assert Encoder.encode(user, []) == expected
     end
 
     test "non-derived structs raise protocol error" do
       struct = %NotDerivedUser{name: "John", age: 30, email: "john@example.com"}
 
       assert_raise Protocol.UndefinedError, ~r/LiveVue.Encoder protocol must always be explicitly implemented/, fn ->
-        Encoder.encode(struct)
+        Encoder.encode(struct, [])
       end
     end
   end
@@ -325,27 +325,27 @@ defmodule LiveVue.EncoderTest do
       naive_datetime = ~N[2023-01-01 12:00:00]
       datetime = DateTime.from_naive!(naive_datetime, "Etc/UTC")
 
-      assert Encoder.encode(date) == Date.to_iso8601(date)
-      assert Encoder.encode(time) == Time.to_iso8601(time)
-      assert Encoder.encode(naive_datetime) == NaiveDateTime.to_iso8601(naive_datetime)
-      assert Encoder.encode(datetime) == DateTime.to_iso8601(datetime)
+      assert Encoder.encode(date, []) == Date.to_iso8601(date)
+      assert Encoder.encode(time, []) == Time.to_iso8601(time)
+      assert Encoder.encode(naive_datetime, []) == NaiveDateTime.to_iso8601(naive_datetime)
+      assert Encoder.encode(datetime, []) == DateTime.to_iso8601(datetime)
     end
 
     test "encodes tuples as tuples" do
       tuple = {:ok, "success", 42}
-      assert Encoder.encode(tuple) == {:ok, "success", 42}
+      assert Encoder.encode(tuple, []) == {:ok, "success", 42}
     end
 
     test "encodes system types as themselves" do
       pid = self()
-      encoded_pid = Encoder.encode(pid)
+      encoded_pid = Encoder.encode(pid, [])
 
       assert encoded_pid == pid
     end
 
     test "encodes functions as themselves" do
       fun = fn x -> x + 1 end
-      encoded_fun = Encoder.encode(fun)
+      encoded_fun = Encoder.encode(fun, [])
 
       assert encoded_fun == fun
     end
@@ -375,7 +375,7 @@ defmodule LiveVue.EncoderTest do
         preflighted: true
       }
 
-      assert Encoder.encode(entry) == expected
+      assert Encoder.encode(entry, []) == expected
     end
 
     test "encodes UploadConfig struct without errors" do
@@ -444,7 +444,7 @@ defmodule LiveVue.EncoderTest do
         errors: []
       }
 
-      assert Encoder.encode(config) == expected
+      assert Encoder.encode(config, []) == expected
     end
 
     test "encodes UploadConfig struct with errors" do
@@ -519,7 +519,7 @@ defmodule LiveVue.EncoderTest do
         ]
       }
 
-      assert Encoder.encode(config) == expected
+      assert Encoder.encode(config, []) == expected
     end
 
     test "encodes empty UploadConfig" do
@@ -543,7 +543,7 @@ defmodule LiveVue.EncoderTest do
         errors: []
       }
 
-      assert Encoder.encode(config) == expected
+      assert Encoder.encode(config, []) == expected
     end
   end
 
@@ -567,7 +567,7 @@ defmodule LiveVue.EncoderTest do
         options: []
       }
 
-      encoded = Encoder.encode(form)
+      encoded = Encoder.encode(form, [])
 
       assert encoded.errors[:items] == ["is invalid"]
       assert encoded.errors[:tags] == ["is invalid"]
@@ -585,7 +585,7 @@ defmodule LiveVue.EncoderTest do
         result: nil
       }
 
-      assert Encoder.encode(async_result) == expected
+      assert Encoder.encode(async_result, []) == expected
     end
 
     test "encodes AsyncResult with custom loading state" do
@@ -598,7 +598,7 @@ defmodule LiveVue.EncoderTest do
         result: nil
       }
 
-      assert Encoder.encode(async_result) == expected
+      assert Encoder.encode(async_result, []) == expected
     end
 
     test "encodes AsyncResult in successful state" do
@@ -611,7 +611,7 @@ defmodule LiveVue.EncoderTest do
         result: %{users: ["alice", "bob"], count: 2}
       }
 
-      assert Encoder.encode(async_result) == expected
+      assert Encoder.encode(async_result, []) == expected
     end
 
     test "encodes AsyncResult in failed state" do
@@ -624,7 +624,7 @@ defmodule LiveVue.EncoderTest do
         result: nil
       }
 
-      assert Encoder.encode(async_result) == expected
+      assert Encoder.encode(async_result, []) == expected
     end
 
     test "encodes AsyncResult that was successful then failed" do
@@ -640,7 +640,7 @@ defmodule LiveVue.EncoderTest do
         result: "initial data"
       }
 
-      assert Encoder.encode(async_result) == expected
+      assert Encoder.encode(async_result, []) == expected
     end
 
     test "encodes AsyncResult that was successful then loading again" do
@@ -656,7 +656,7 @@ defmodule LiveVue.EncoderTest do
         result: "cached data"
       }
 
-      assert Encoder.encode(async_result) == expected
+      assert Encoder.encode(async_result, []) == expected
     end
 
     test "encodes AsyncResult with loading keys list (assign_async)" do
@@ -675,7 +675,7 @@ defmodule LiveVue.EncoderTest do
         result: nil
       }
 
-      assert Encoder.encode(async_result) == expected
+      assert Encoder.encode(async_result, []) == expected
     end
 
     test "encodes AsyncResult with complex error structures" do
@@ -694,7 +694,7 @@ defmodule LiveVue.EncoderTest do
         result: nil
       }
 
-      assert Encoder.encode(error_result) == expected
+      assert Encoder.encode(error_result, []) == expected
     end
 
     test "encodes AsyncResult with exit reason tuple" do
@@ -712,7 +712,7 @@ defmodule LiveVue.EncoderTest do
         result: "some data"
       }
 
-      assert Encoder.encode(exit_result) == expected
+      assert Encoder.encode(exit_result, []) == expected
     end
   end
 end

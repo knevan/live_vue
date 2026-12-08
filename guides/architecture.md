@@ -183,7 +183,7 @@ end
 The encoding happens in the `vue/1` component function:
 
 ```elixir
-changed_props = extract(changed, :props) |> Encoder.encode()
+changed_props = extract(changed, :props) |> Encoder.encode([])
 ```
 
 This ensures that all props are in a format suitable for JSON serialization and efficient diffing.
@@ -241,7 +241,7 @@ The `LiveVue.Encoder` protocol enables efficient diffing of complex data structu
 # For complex types, use Jsonpatch to find minimal diff
 old_value ->
   old_value
-  |> Encoder.encode()
+  |> Encoder.encode([])
   |> Jsonpatch.diff(new_value)
   |> update_in([Access.all(), :path], fn path -> "/#{k}#{path}" end)
 ```

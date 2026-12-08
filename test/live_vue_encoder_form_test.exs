@@ -13,7 +13,7 @@ defmodule LiveVue.EncoderFormTest do
     module = source.__struct__
     changeset = module.changeset(source, attrs)
     form = FormData.to_form(changeset, as: module.__schema__(:source))
-    Encoder.encode(form)
+    Encoder.encode(form, [])
   end
 
   # Test schemas using Ecto.Schema for realistic form testing
@@ -849,7 +849,7 @@ defmodule LiveVue.EncoderFormTest do
       }
 
       form = to_form(form_data, as: :user)
-      encoded = Encoder.encode(form)
+      encoded = Encoder.encode(form, [])
 
       assert encoded == %{
                name: "user",
@@ -875,7 +875,7 @@ defmodule LiveVue.EncoderFormTest do
       }
 
       form = to_form(form_data, as: :profile)
-      encoded = Encoder.encode(form)
+      encoded = Encoder.encode(form, [])
 
       assert encoded == %{
                name: "profile",
@@ -905,7 +905,7 @@ defmodule LiveVue.EncoderFormTest do
       }
 
       form = to_form(form_data, as: :user_profile)
-      encoded = Encoder.encode(form)
+      encoded = Encoder.encode(form, [])
 
       assert encoded.name == "user_profile"
       assert encoded.valid == true
@@ -935,7 +935,7 @@ defmodule LiveVue.EncoderFormTest do
       form = to_form(form_data, as: :user)
       form_with_params = %{form | params: %{"name" => "Updated Name", "role" => "admin"}}
 
-      encoded = Encoder.encode(form_with_params)
+      encoded = Encoder.encode(form_with_params, [])
 
       # Params should override original data and add new fields
       # Note: for map-backed forms, only params are included (no merge with original data happens)
@@ -958,7 +958,7 @@ defmodule LiveVue.EncoderFormTest do
       # Add hidden fields (like CSRF token)
       form_with_hidden = %{form | hidden: [csrf_token: "abc123", user_id: 42]}
 
-      encoded = Encoder.encode(form_with_hidden)
+      encoded = Encoder.encode(form_with_hidden, [])
 
       assert encoded.values == %{
                # from data
@@ -991,7 +991,7 @@ defmodule LiveVue.EncoderFormTest do
       }
 
       form = to_form(form_data, as: :complex_form)
-      encoded = Encoder.encode(form)
+      encoded = Encoder.encode(form, [])
 
       assert encoded.values == %{
                "user" => %{
@@ -1030,7 +1030,7 @@ defmodule LiveVue.EncoderFormTest do
       }
 
       form = to_form(form_data, as: :mixed_form)
-      encoded = Encoder.encode(form)
+      encoded = Encoder.encode(form, [])
 
       assert encoded.values == %{
                "name" => "Test User",
@@ -1570,7 +1570,7 @@ defmodule LiveVue.EncoderFormTest do
         |> Map.put(:valid?, false)
 
       form = FormData.to_form(changeset, as: Simple.__schema__(:source))
-      encoded = Encoder.encode(form)
+      encoded = Encoder.encode(form, [])
 
       # Verify interpolation worked correctly in the encoded form errors
       assert encoded.errors.name == ["field name must have at least 2 characters"]
@@ -1766,7 +1766,7 @@ defmodule LiveVue.EncoderFormTest do
             })
       }
 
-      encoded = Encoder.encode(modified_form)
+      encoded = Encoder.encode(modified_form, [])
 
       # The encoder should handle [] field names correctly
       # by looking for the base field name when [] suffix is present
@@ -1794,7 +1794,7 @@ defmodule LiveVue.EncoderFormTest do
       changeset = MultipleChoiceForm.changeset(form_data, form_params)
       form = FormData.to_form(changeset, as: :multiple_choice_form)
 
-      encoded = Encoder.encode(form)
+      encoded = Encoder.encode(form, [])
 
       assert encoded.values == %{
                id: nil,

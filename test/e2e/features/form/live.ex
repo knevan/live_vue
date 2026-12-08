@@ -145,7 +145,7 @@ defmodule LiveVue.E2E.FormTestLive do
       |> Map.put(:action, :validate)
       |> to_form(as: :test_form)
 
-    LiveVue.Encoder.encode(form)
+    LiveVue.Encoder.encode(form, [])
 
     {:noreply, assign(socket, :form, form)}
   end

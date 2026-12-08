@@ -117,7 +117,7 @@ This guide helps you diagnose and fix common issues when working with LiveVue.
    ```elixir
    # Test your encoder implementation
    iex> user = %User{name: "John", email: "john@example.com"}
-   iex> LiveVue.Encoder.encode(user)
+   iex> LiveVue.Encoder.encode(user, [])
    %{name: "John", email: "john@example.com"}
    ```
 

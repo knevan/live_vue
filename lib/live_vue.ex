@@ -164,7 +164,7 @@ defmodule LiveVue do
     <div
       id={@id}
       data-name={@__component_name}
-      data-props={if(@props == %{}, do: "{}", else: "#{Patch.encode_object(Encoder.encode(@props))}")}
+      data-props={if(@props == %{}, do: "{}", else: "#{Patch.encode_object(Encoder.encode(@props, []))}")}
       data-props-diff={"#{@props_diff}"}
       data-streams-diff={"#{@streams_diff}"}
       data-ssr={(@ssr_render != nil) |> to_string()}
@@ -200,7 +200,7 @@ defmodule LiveVue do
 
         # For simple types, generate replace operation
         true ->
-          [%{op: "replace", path: "/#{k}", value: Encoder.encode(new_value)}]
+          [%{op: "replace", path: "/#{k}", value: Encoder.encode(new_value, [])}]
 
         # For complex types, use Jsonpatch when both values are comparable and encodable
         old_value ->
@@ -223,7 +223,7 @@ defmodule LiveVue do
       )
       |> encode_patch_values()
     else
-      [%{op: "replace", path: "/#{k}", value: Encoder.encode(new_value)}]
+      [%{op: "replace", path: "/#{k}", value: Encoder.encode(new_value, [])}]
     end
   end
 
@@ -242,7 +242,7 @@ defmodule LiveVue do
 
   defp safe_encode_for_diff(struct) do
     if encodable?(struct) do
-      Encoder.encode(struct)
+      Encoder.encode(struct, [])
     else
       {:__live_vue_unencodable__, struct}
     end
@@ -258,10 +258,10 @@ defmodule LiveVue do
   defp encode_patch_values(patches) do
     Enum.map(patches, fn
       %{value: {:__live_vue_unencodable__, struct}} = op ->
-        %{op | value: Encoder.encode(struct)}
+        %{op | value: Encoder.encode(struct, [])}
 
       %{value: value} = op ->
-        %{op | value: Encoder.encode(value)}
+        %{op | value: Encoder.encode(value, [])}
 
       op ->
         op
@@ -320,7 +320,7 @@ defmodule LiveVue do
     stream.inserts
     |> Enum.reverse()
     |> Enum.reduce(patches, fn {dom_id, at, item, limit, update_only}, patches ->
-      item = Map.put(Encoder.encode(item), :__dom_id, dom_id)
+      item = Map.put(Encoder.encode(item, []), :__dom_id, dom_id)
 
       patches =
         if update_only,
@@ -372,7 +372,7 @@ defmodule LiveVue do
     component = %{
       id: assigns.id,
       name: assigns[:"v-component"],
-      props: Encoder.encode(assigns.props),
+      props: Encoder.encode(assigns.props, []),
       slots: assigns.slots
     }
 
