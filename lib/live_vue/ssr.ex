@@ -15,8 +15,6 @@ defmodule LiveVue.SSR do
   Exposes a telemetry span for each render under key `[:live_vue, :ssr]`
   """
 
-  require Logger
-
   @type component_name :: String.t()
   @type props :: %{optional(String.t() | atom) => any}
   @type slots :: %{optional(String.t() | atom) => any}

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Improvements
+
+- Require Elixir `~> 1.17` / OTP `>= 27` (dropping EOL Elixir/OTP versions) and test through Elixir `1.20` / OTP `29` in CI.
+- Require `quickbeam >= 0.11.3` for release-optimized SSR NIF builds, musl/Windows precompiled NIFs, and `oxc ~> 0.19` support ([#155](https://github.com/Valian/live_vue/pull/155)).
+- Support `LiveVue.SSR.QuickBEAM` runtime pooling (`:pool_size`), execution `:timeout`, and runtime limits (`:memory_limit`, `:max_stack_size`, `:max_convert_depth`, `:max_convert_nodes`, `:apis`), and bridge minified ESM SSR exports (`export { r as render }`) cleanly ([#147](https://github.com/Valian/live_vue/issues/147)).
+- Improve `phoenix_wtransport` compatibility: auto-resolve Mix `deps/phoenix_wtransport` in `liveVuePlugin()` Vite plugin and add a reactive `transport` ref (`"webtransport" | "websocket" | "longpoll" | "unknown"`) to `useLiveConnection()`.
+- Avoid allocating/transmitting `"test"` nonces and `data-props-diff` / `data-streams-diff` payloads when diffs are empty; optimize `Patch.encode_object/1`, ASCII length counting in `LiveVue.Patch`, lazy handler JSON parsing in `getHandlers`, and shared `TextDecoder` reuse.
+
+### Bug Fixes
+
+- Preserve Phoenix LiveView fine-grained change tracking in `LiveVue.SharedPropsView` by generating `assigns[:key]` access expressions instead of `get_in(assigns, ...)`.
+- Fix `calculate_props_diff/2` crashes when `assigns.__changed__` contains unencodable structs from expression props ([#160](https://github.com/Valian/live_vue/issues/160)) or nested structs inside newly added maps/lists.
+- Unmount Vue app instances immediately in `VueHook.destroyed()` when detached from the DOM to prevent memory leaks ([#142](https://github.com/Valian/live_vue/issues/142)), and deduplicate repeated diff attributes in `VueHook.updated()`.
+
 ## 1.2.3 - 2026-08-24
 
 - ### Bug Fixes

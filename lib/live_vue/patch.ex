@@ -60,11 +60,18 @@ defmodule LiveVue.Patch do
   as `~~` and `~^`, so the transform is reversible by `decode_object/1`.
   """
   def encode_object(value) do
-    value
-    |> Jason.encode!()
-    |> String.replace("~", "~~")
-    |> String.replace("^", "~^")
-    |> String.replace("\"", "^")
+    encoded = Jason.encode!(value)
+
+    case :binary.match(encoded, ["~", "^"]) do
+      :nomatch ->
+        :binary.replace(encoded, "\"", "^", [:global])
+
+      _ ->
+        encoded
+        |> String.replace("~", "~~")
+        |> String.replace("^", "~^")
+        |> String.replace("\"", "^")
+    end
   end
 
   @doc false
@@ -189,7 +196,7 @@ defmodule LiveVue.Patch do
   defp take_js_string(payload, length), do: take_js_string(payload, payload, length, 0)
 
   defp take_js_string(original, _rest, 0, bytes) do
-    <<value::binary-size(bytes), rest::binary>> = original
+    <<value::binary-size(^bytes), rest::binary>> = original
     {value, rest}
   end
 
@@ -201,6 +208,7 @@ defmodule LiveVue.Patch do
 
   defp js_string_length(value), do: js_string_length(value, 0)
   defp js_string_length(<<>>, acc), do: acc
+  defp js_string_length(<<byte, rest::binary>>, acc) when byte < 128, do: js_string_length(rest, acc + 1)
 
   defp js_string_length(<<codepoint::utf8, rest::binary>>, acc),
     do: js_string_length(rest, acc + js_code_units(codepoint))

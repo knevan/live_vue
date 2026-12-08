@@ -10,8 +10,15 @@ defmodule LiveVue.SSR.QuickBEAM do
   1. Add `quickbeam` to your dependencies:
 
       ```elixir
-      {:quickbeam, "~> 0.8"}
+      {:quickbeam, "~> 0.11.3"}
       ```
+
+  Optional configuration in `config.exs` or as child spec options:
+
+      config :live_vue, LiveVue.SSR.QuickBEAM,
+        pool_size: System.schedulers_online(),
+        timeout: 5_000,
+        memory_limit: 256 * 1024 * 1024
 
   2. Configure production SSR:
 
@@ -37,23 +44,95 @@ defmodule LiveVue.SSR.QuickBEAM do
   @behaviour LiveVue.SSR
 
   if Code.ensure_loaded?(QuickBEAM) do
+    @runtime_opt_keys [
+      :apis,
+      :memory_limit,
+      :max_stack_size,
+      :max_convert_depth,
+      :max_convert_nodes
+    ]
+
+    @bridge_entry """
+    import * as mod from "./server.mjs";
+    if (typeof globalThis.render !== "function") {
+      globalThis.render =
+        typeof mod.render === "function"
+          ? mod.render
+          : (typeof mod.default === "function" ? mod.default : mod.default?.render);
+    }
+    """
+
     def child_spec(opts) do
+      merged = merged_opts(opts)
+      pool_size = normalize_pool_size(Keyword.get(merged, :pool_size, 1))
+
       %{
         id: __MODULE__,
         start: {__MODULE__, :start_link, [opts]},
-        type: :worker
+        type: if(pool_size > 1, do: :supervisor, else: :worker)
       }
     end
 
-    def start_link(_opts \\ []) do
-      {:ok, rt} = QuickBEAM.start(name: __MODULE__, apis: [:browser, :node])
-      load_bundle(rt)
-      {:ok, rt}
+    def start_link(opts \\ []) do
+      merged = merged_opts(opts)
+      pool_size = normalize_pool_size(Keyword.get(merged, :pool_size, 1))
+      timeout = Keyword.get(merged, :timeout)
+      runtime_opts = build_runtime_opts(merged)
+      bridged = prepare_bundle!()
+
+      if pool_size == 1 do
+        case start_worker(__MODULE__, runtime_opts, bridged) do
+          {:ok, pid} ->
+            store_runtime_config(pid, nil, timeout)
+            {:ok, pid}
+
+          {:error, reason} ->
+            raise "QuickBEAM SSR bundle evaluation failed: #{inspect(reason)}"
+        end
+      else
+        workers =
+          for idx <- 0..(pool_size - 1) do
+            Module.concat(__MODULE__, :"Worker#{idx}")
+          end
+
+        children =
+          Enum.map(workers, fn worker_name ->
+            %{
+              id: worker_name,
+              start: {__MODULE__, :start_worker, [worker_name, runtime_opts, bridged]},
+              type: :worker
+            }
+          end)
+
+        case Supervisor.start_link(children, strategy: :one_for_one, name: __MODULE__) do
+          {:ok, sup_pid} ->
+            pool = {pool_size, :atomics.new(1, signed: false), List.to_tuple(workers)}
+            store_runtime_config(sup_pid, pool, timeout)
+            {:ok, sup_pid}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+      end
+    end
+
+    @doc false
+    def start_worker(name, runtime_opts, bridged) do
+      with {:ok, rt} <- QuickBEAM.start(Keyword.put(runtime_opts, :name, name)),
+           :ok <- load_bundle(rt, bridged) do
+        {:ok, rt}
+      else
+        {:error, reason} ->
+          stop_if_alive(name)
+          {:error, reason}
+      end
     end
 
     @impl true
     def render(name, props, slots) do
-      case QuickBEAM.call(__MODULE__, "render", [name, props, slots]) do
+      {target, call_opts} = resolve_target_and_opts()
+
+      case QuickBEAM.call(target, "render", [name, props, slots], call_opts) do
         {:ok, html} ->
           html
 
@@ -62,17 +141,84 @@ defmodule LiveVue.SSR.QuickBEAM do
       end
     end
 
-    defp load_bundle(rt) do
+    defp resolve_target_and_opts do
+      owner = Process.whereis(__MODULE__)
+
+      case :persistent_term.get(__MODULE__, nil) do
+        %{owner: ^owner, pool: pool, timeout: timeout} ->
+          target = pick_target(pool)
+          call_opts = if is_integer(timeout) and timeout > 0, do: [timeout: timeout], else: []
+          {target, call_opts}
+
+        _ ->
+          {__MODULE__, []}
+      end
+    end
+
+    defp pick_target(nil), do: __MODULE__
+
+    defp pick_target({size, counter, names}) do
+      idx = counter |> :atomics.add_get(1, 1) |> rem(size)
+      elem(names, idx)
+    end
+
+    defp store_runtime_config(owner, pool, timeout) do
+      :persistent_term.put(__MODULE__, %{owner: owner, pool: pool, timeout: timeout})
+    end
+
+    defp merged_opts(opts) do
+      __MODULE__
+      |> then(&Application.get_env(:live_vue, &1, []))
+      |> Keyword.merge(opts)
+    end
+
+    defp build_runtime_opts(opts) do
+      opts
+      |> Keyword.take(@runtime_opt_keys)
+      |> Keyword.put_new(:apis, [:browser, :node])
+    end
+
+    defp normalize_pool_size(size) when is_integer(size) and size >= 1, do: size
+
+    defp normalize_pool_size(other) do
+      raise ArgumentError, "expected :pool_size to be a positive integer, got: #{inspect(other)}"
+    end
+
+    defp prepare_bundle! do
       code = File.read!(ssr_filepath())
 
-      # QuickBEAM's load_module evaluates ES module code but doesn't expose
-      # exports as globals. Append a bridge line that assigns the render export
-      # to globalThis so it's callable via QuickBEAM.call/3.
-      bridged = code <> "\nglobalThis.render = render;\n"
+      if Code.ensure_loaded?(OXC) do
+        case OXC.bundle(
+               [{"__live_vue_bridge__.mjs", @bridge_entry}, {"server.mjs", code}],
+               entry: "__live_vue_bridge__.mjs",
+               format: :esm,
+               treeshake: false,
+               external: ["node:*"]
+             ) do
+          {:ok, bundled} -> bundled
+          {:error, _} -> fallback_bridge(code)
+        end
+      else
+        fallback_bridge(code)
+      end
+    end
 
-      case QuickBEAM.load_module(rt, "server", bridged) do
-        :ok -> :ok
-        {:error, reason} -> raise "QuickBEAM SSR bundle evaluation failed: #{inspect(reason)}"
+    defp fallback_bridge(code) do
+      code <>
+        ~s|\nif (typeof globalThis.render !== "function" && typeof render === "function") { globalThis.render = render; }\n|
+    end
+
+    defp load_bundle(rt, bridged) do
+      QuickBEAM.load_module(rt, "server", bridged)
+    end
+
+    defp stop_if_alive(name) do
+      if pid = Process.whereis(name) do
+        try do
+          QuickBEAM.stop(pid)
+        catch
+          :exit, _ -> :ok
+        end
       end
     end
 
@@ -87,7 +233,7 @@ defmodule LiveVue.SSR.QuickBEAM do
       end
     end
   else
-    @quickbeam_missing "QuickBEAM is required for LiveVue.SSR.QuickBEAM. Add {:quickbeam, \"~> 0.8\"} to your dependencies."
+    @quickbeam_missing "QuickBEAM is required for LiveVue.SSR.QuickBEAM. Add {:quickbeam, \"~> 0.11.3\"} to your dependencies."
 
     def child_spec(_opts), do: raise(@quickbeam_missing)
     def start_link(_opts \\ []), do: raise(@quickbeam_missing)

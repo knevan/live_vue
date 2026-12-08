@@ -324,6 +324,34 @@ describe("getVueHook", () => {
       expect(mockHookContext.vue.props.count).toBe(1)
     })
 
+    it("skips re-applying identical data-props-diff when other attributes trigger updated", async () => {
+      mockHookContext.el.getAttribute.mockImplementation((name: string) => {
+        if (name === "data-name") return "TestComponent"
+        if (name === "data-props") return JSON.stringify({ items: ["apple", "banana", "cherry"] })
+        return null
+      })
+      await vueHook.mounted!.call(mockHookContext)
+
+      const appendDiff = "a8:/items/-s4:last"
+      let diffCalls = 0
+      mockHookContext.el.getAttribute.mockImplementation((name: string) => {
+        if (name === "data-use-diff") return "true"
+        if (name === "data-props-diff") {
+          diffCalls++
+          return appendDiff
+        }
+        return null
+      })
+
+      vueHook.updated!.call(mockHookContext)
+      expect(mockHookContext.vue.props.items).toEqual(["apple", "banana", "cherry", "last"])
+
+      // Simulate unrelated update (e.g. slots changed) with unchanged data-props-diff attribute
+      vueHook.updated!.call(mockHookContext)
+      expect(diffCalls).toBe(2)
+      expect(mockHookContext.vue.props.items).toEqual(["apple", "banana", "cherry", "last"])
+    })
+
     it("should update slots", () => {
       const newSlots = {
         default: toUtf8Base64("<p>Updated slot content</p>"),
@@ -394,7 +422,20 @@ describe("getVueHook", () => {
       await vueHook.mounted!.call(mockHookContext)
     })
 
-    it("should set up unmount listener for Vue app", () => {
+    it("unmounts immediately when element is disconnected from DOM (in-place removal)", () => {
+      const mockApp = mockHookContext.vue.app
+      mockApp.unmount = vi.fn()
+      mockHookContext.el.isConnected = false
+      const addEventListenerSpy = vi.spyOn(window, "addEventListener")
+
+      vueHook.destroyed!.call(mockHookContext)
+
+      expect(mockApp.unmount).toHaveBeenCalledTimes(1)
+      expect(addEventListenerSpy).not.toHaveBeenCalled()
+    })
+
+    it("defers unmount listener when element is still connected (navigation transition)", () => {
+      mockHookContext.el.isConnected = true
       const addEventListenerSpy = vi.spyOn(window, "addEventListener")
 
       vueHook.destroyed!.call(mockHookContext)
@@ -402,9 +443,10 @@ describe("getVueHook", () => {
       expect(addEventListenerSpy).toHaveBeenCalledWith("phx:page-loading-stop", expect.any(Function), { once: true })
     })
 
-    it("should call unmount when phx:page-loading-stop event fires", () => {
+    it("calls deferred unmount when phx:page-loading-stop fires for connected element", () => {
       const mockApp = mockHookContext.vue.app
       mockApp.unmount = vi.fn()
+      mockHookContext.el.isConnected = true
 
       let eventHandler: () => void
       vi.spyOn(window, "addEventListener").mockImplementation((event, handler) => {
@@ -414,11 +456,12 @@ describe("getVueHook", () => {
       })
 
       vueHook.destroyed!.call(mockHookContext)
+      expect(mockApp.unmount).not.toHaveBeenCalled()
 
       // Simulate the event firing
       eventHandler!()
 
-      expect(mockApp.unmount).toHaveBeenCalled()
+      expect(mockApp.unmount).toHaveBeenCalledTimes(1)
     })
   })
 

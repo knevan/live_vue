@@ -57,8 +57,6 @@ defmodule LiveVue do
   alias Phoenix.LiveView
   alias Phoenix.LiveView.LiveStream
 
-  require Logger
-
   @ssr_default Application.compile_env(:live_vue, :ssr, true)
   @diff_default Application.compile_env(:live_vue, :enable_props_diff, true)
 
@@ -145,10 +143,10 @@ defmodule LiveVue do
         ssr_render: assigns[:ssr_render] != nil,
         slots: slots != %{},
         handlers: handlers != %{},
-        # we want to send props_diff always but not on initial render
-        props_diff: not init and not dead and use_diff,
-        # we want to send stream_diffs always when there's at least one stream in assigns
-        streams_diff: use_streams_diff
+        # we want to send props_diff only when diffing is enabled and non-empty
+        props_diff: not init and not dead and use_diff and props_diff != [],
+        # we want to send stream_diffs only when there is at least one stream op
+        streams_diff: use_streams_diff and streams_diff != []
       }
 
     assigns =
@@ -166,13 +164,15 @@ defmodule LiveVue do
     <div
       id={@id}
       data-name={@__component_name}
-      data-props={"#{Patch.encode_object(Encoder.encode(@props))}"}
+      data-props={if(@props == %{}, do: "{}", else: "#{Patch.encode_object(Encoder.encode(@props))}")}
       data-props-diff={"#{@props_diff}"}
       data-streams-diff={"#{@streams_diff}"}
       data-ssr={(@ssr_render != nil) |> to_string()}
       data-use-diff={@use_diff |> to_string()}
-      data-handlers={"#{for({k, v} <- @handlers, into: %{}, do: {k, json(v.ops)}) |> json()}"}
-      data-slots={"#{@slots |> Slots.base_encode_64() |> json}"}
+      data-handlers={
+        if(@handlers == %{}, do: "{}", else: "#{for({k, v} <- @handlers, into: %{}, do: {k, json(v.ops)}) |> json()}")
+      }
+      data-slots={if(@slots == %{}, do: "{}", else: "#{@slots |> Slots.base_encode_64() |> json}")}
       data-inject={@inject_target}
       data-inject-slot={@inject_slot}
       style={if(@inject_target, do: "display:none")}
@@ -202,20 +202,77 @@ defmodule LiveVue do
         true ->
           [%{op: "replace", path: "/#{k}", value: Encoder.encode(new_value)}]
 
-        # For complex types which didn't change type, use Jsonpatch to find minimal diff
+        # For complex types, use Jsonpatch when both values are comparable and encodable
         old_value ->
-          Jsonpatch.diff(old_value, new_value,
-            ancestor_path: "/#{k}",
-            prepare_map: fn
-              struct when is_struct(struct) -> Encoder.encode(struct)
-              rest -> rest
-            end,
-            object_hash: &object_hash/1
-          )
+          diff_complex_prop(k, old_value, new_value)
       end
     end)
-    # let's add a harmless test operation to ensure we never have the same diff as before
-    |> then(fn diff -> [%{op: "test", path: "", value: :rand.uniform(10_000_000)} | diff] end)
+    |> maybe_prepend_test_op()
+  end
+
+  defp diff_complex_prop(k, old_value, new_value) do
+    if diffable_values?(old_value, new_value) do
+      old_value
+      |> Jsonpatch.diff(new_value,
+        ancestor_path: "/#{k}",
+        prepare_map: fn
+          struct when is_struct(struct) -> safe_encode_for_diff(struct)
+          rest -> rest
+        end,
+        object_hash: &object_hash/1
+      )
+      |> encode_patch_values()
+    else
+      [%{op: "replace", path: "/#{k}", value: Encoder.encode(new_value)}]
+    end
+  end
+
+  defp diffable_values?(old_value, new_value) when is_struct(old_value) and is_struct(new_value) do
+    old_value.__struct__ == new_value.__struct__ and
+      encodable?(old_value) and
+      encodable?(new_value)
+  end
+
+  defp diffable_values?(old_value, new_value)
+       when is_map(old_value) and not is_struct(old_value) and is_map(new_value) and not is_struct(new_value), do: true
+
+  defp diffable_values?(old_value, new_value) when is_list(old_value) and is_list(new_value), do: true
+
+  defp diffable_values?(_old_value, _new_value), do: false
+
+  defp safe_encode_for_diff(struct) do
+    if encodable?(struct) do
+      Encoder.encode(struct)
+    else
+      {:__live_vue_unencodable__, struct}
+    end
+  end
+
+  defp encodable?(term) do
+    case Encoder.impl_for(term) do
+      Encoder.Any -> false
+      _ -> true
+    end
+  end
+
+  defp encode_patch_values(patches) do
+    Enum.map(patches, fn
+      %{value: {:__live_vue_unencodable__, struct}} = op ->
+        %{op | value: Encoder.encode(struct)}
+
+      %{value: value} = op ->
+        %{op | value: Encoder.encode(value)}
+
+      op ->
+        op
+    end)
+  end
+
+  defp maybe_prepend_test_op([]), do: []
+
+  defp maybe_prepend_test_op(diff) do
+    # Ensure repeated identical non-empty diffs remain distinct for LiveView morphdom updates
+    [%{op: "test", path: "", value: System.unique_integer([:positive])} | diff]
   end
 
   # Generates JSON patch operations for LiveStream changes
@@ -232,7 +289,7 @@ defmodule LiveVue do
   defp calculate_streams_diff(streams, false) do
     streams
     |> Enum.flat_map(fn {k, stream} -> generate_stream_patches(k, stream) end)
-    |> then(fn diff -> [%{op: "test", path: "", value: :rand.uniform(10_000_000)} | diff] end)
+    |> maybe_prepend_test_op()
   end
 
   # this function tells which field of the struct should be used as a key for the diff

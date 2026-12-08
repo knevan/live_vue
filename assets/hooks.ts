@@ -2,7 +2,8 @@ import { createApp, createSSRApp, reactive, type App } from "vue"
 import { migrateToLiveVueApp } from "./app.js"
 import type { ComponentMap, LiveVueApp, LiveVueOptions, LiveHook, Hook } from "./types.js"
 import { liveInjectKey, hooksById } from "./use.js"
-import { getProps, getDiff, getElementId } from "./attrs.js"
+import { getProps, getElementId } from "./attrs.js"
+import { decodeCompactPatch } from "./compactPatch.js"
 import { applyPatch } from "./jsonPatch.js"
 import { registerInjector, unregisterInjector, syncSlots } from "./inject.js"
 
@@ -10,6 +11,7 @@ const shouldHydrate = (el: HTMLElement): boolean =>
   el.getAttribute("data-ssr") === "true" && el.hasChildNodes()
 
 const destroyedHooks = new WeakSet<object>()
+const lastAppliedDiffs = new WeakMap<object, { propsDiff: string | null; streamsDiff: string | null }>()
 
 export const getVueHook = ({ resolve, setup }: LiveVueApp): Hook => ({
   async mounted() {
@@ -26,8 +28,12 @@ export const getVueHook = ({ resolve, setup }: LiveVueApp): Hook => ({
     // handlers would otherwise throw against an undefined
     // `this.vue`. `app: null` is filled in once the Vue app is
     // actually constructed below.
+    const rawPropsDiff = el.getAttribute("data-props-diff")
+    const rawStreamsDiff = el.getAttribute("data-streams-diff")
+    lastAppliedDiffs.set(this, { propsDiff: rawPropsDiff, streamsDiff: rawStreamsDiff })
+
     const props = reactive(getProps(el, this.liveSocket))
-    applyPatch(props, getDiff(el, "data-streams-diff"))
+    applyPatch(props, decodeCompactPatch(rawStreamsDiff))
     this.vue = { props, slots: reactive({}), app: null }
 
     const elementId = getElementId(el)
@@ -67,21 +73,36 @@ export const getVueHook = ({ resolve, setup }: LiveVueApp): Hook => ({
     this.vue.app = app
   },
   updated() {
+    const cache = lastAppliedDiffs.get(this) ?? { propsDiff: null, streamsDiff: null }
     if (this.el.getAttribute("data-use-diff") === "true") {
-      applyPatch(this.vue.props, getDiff(this.el, "data-props-diff"))
+      const rawPropsDiff = this.el.getAttribute("data-props-diff")
+      if (rawPropsDiff !== cache.propsDiff) {
+        cache.propsDiff = rawPropsDiff
+        applyPatch(this.vue.props, decodeCompactPatch(rawPropsDiff))
+      }
     } else {
       Object.assign(this.vue.props, getProps(this.el, this.liveSocket))
+      cache.propsDiff = this.el.getAttribute("data-props-diff")
     }
-    applyPatch(this.vue.props, getDiff(this.el, "data-streams-diff"))
+    const rawStreamsDiff = this.el.getAttribute("data-streams-diff")
+    if (rawStreamsDiff !== cache.streamsDiff) {
+      cache.streamsDiff = rawStreamsDiff
+      applyPatch(this.vue.props, decodeCompactPatch(rawStreamsDiff))
+    }
+    lastAppliedDiffs.set(this, cache)
     syncSlots(getElementId(this.el as HTMLElement))
   },
   reconnected() {
+    const rawPropsDiff = this.el.getAttribute("data-props-diff")
+    const rawStreamsDiff = this.el.getAttribute("data-streams-diff")
+    lastAppliedDiffs.set(this, { propsDiff: rawPropsDiff, streamsDiff: rawStreamsDiff })
     Object.assign(this.vue.props, getProps(this.el, this.liveSocket))
-    applyPatch(this.vue.props, getDiff(this.el, "data-streams-diff"))
+    applyPatch(this.vue.props, decodeCompactPatch(rawStreamsDiff))
     syncSlots(getElementId(this.el as HTMLElement))
   },
   destroyed() {
     destroyedHooks.add(this)
+    lastAppliedDiffs.delete(this)
     const elementId = getElementId(this.el as HTMLElement)
     if (elementId) {
       unregisterInjector(elementId)
@@ -90,7 +111,15 @@ export const getVueHook = ({ resolve, setup }: LiveVueApp): Hook => ({
 
     const instance = this.vue.app
     if (instance) {
-      window.addEventListener("phx:page-loading-stop", () => instance.unmount(), { once: true })
+      // LiveSocket.replaceMain keeps the outgoing element connected while destroying old views,
+      // waiting for phx:page-loading-stop so components stay visible until page swap.
+      // For in-place removals (e.g. conditional rendering or stream deletes), the element is
+      // already detached and phx:page-loading-stop never fires, so unmount immediately.
+      if (this.el.isConnected) {
+        window.addEventListener("phx:page-loading-stop", () => instance.unmount(), { once: true })
+      } else {
+        instance.unmount()
+      }
     }
   },
 })

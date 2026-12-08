@@ -6,6 +6,7 @@ defmodule LiveViewDiffTest do
   alias LiveVue.Test
   alias Phoenix.LiveView.JS
   alias Phoenix.LiveView.LiveStream
+  alias Phoenix.LiveView.Socket
 
   defmodule Company do
     @moduledoc false
@@ -179,7 +180,7 @@ defmodule LiveViewDiffTest do
         "v-on:click": JS.push("click"),
         "v-ssr": true,
         "v-component": "TestComponent",
-        "v-socket": %Phoenix.LiveView.Socket{transport_pid: self()},
+        "v-socket": %Socket{transport_pid: self()},
         __changed__: %{}
       }
 
@@ -772,6 +773,97 @@ defmodule LiveViewDiffTest do
       ]
 
       assert_patches_equal(vue.streams_diff, expected_patches)
+    end
+  end
+
+  describe "bugfixes and empty-diff optimizations" do
+    defmodule UnencodableParent do
+      @moduledoc false
+      defstruct [:id, :secret]
+    end
+
+    test "handles unencodable old struct in __changed__ when new value is encodable (#160)" do
+      assigns = %{
+        summary: "Order #1 total: $25",
+        "v-component": "TestComponent",
+        __changed__: %{summary: %UnencodableParent{id: 1, secret: "abc"}}
+      }
+
+      vue = render_vue_assigns(assigns)
+
+      assert_patches_equal(vue.props_diff, [
+        %{"op" => "replace", "path" => "/summary", "value" => "Order #1 total: $25"}
+      ])
+    end
+
+    test "handles unencodable old struct nested inside map when replaced by encodable map or scalar" do
+      assigns = %{
+        meta: %{display: "ok", summary: %{"title" => "Order #1"}},
+        "v-component": "TestComponent",
+        __changed__: %{
+          meta: %{display: %UnencodableParent{id: 1, secret: "abc"}, summary: %UnencodableParent{id: 2, secret: "xyz"}}
+        }
+      }
+
+      vue = render_vue_assigns(assigns)
+
+      assert_patches_equal(vue.props_diff, [
+        %{"op" => "replace", "path" => "/meta/display", "value" => "ok"},
+        %{"op" => "replace", "path" => "/meta/summary", "value" => %{"title" => "Order #1"}}
+      ])
+    end
+
+    test "encodes nested LiveVue.Encoder structs inside newly added maps and list items" do
+      secure_user = %SecureUser{
+        name: "Alice",
+        age: 30,
+        email: "alice@example.com",
+        password: "hidden",
+        secret_key: "secret"
+      }
+
+      assigns = %{
+        entries: [%{role: "admin", user: secure_user}],
+        "v-component": "TestComponent",
+        __changed__: %{entries: []}
+      }
+
+      vue = render_vue_assigns(assigns)
+
+      assert_patches_equal(vue.props_diff, [
+        %{
+          "op" => "add",
+          "path" => "/entries/0",
+          "value" => %{
+            "role" => "admin",
+            "user" => %{"name" => "Alice", "age" => 30, "email" => "alice@example.com"}
+          }
+        }
+      ])
+    end
+
+    test "omits test operation and skips diff attribute transmission when diff is empty" do
+      stream = LiveStream.new(:users, make_ref(), [], [])
+
+      assigns = %{
+        profile: %{name: "Same"},
+        users: stream,
+        "v-component": "TestComponent",
+        "v-socket": %Socket{transport_pid: self()},
+        __changed__: %{profile: %{name: "Same"}}
+      }
+
+      rendered = LiveVue.vue(assigns)
+      html = rendered |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
+      vue = Test.get_vue(html)
+
+      assert vue.props_diff == []
+      assert vue.streams_diff == []
+
+      # Check HEEx dynamic tracking: when profile didn't actually produce a diff and stream has no ops,
+      # neither data-props-diff nor data-streams-diff should mark themselves changed in dynamic.(true)
+      dynamics = rendered.dynamic.(true)
+      refute Enum.any?(dynamics, fn val -> is_binary(val) and String.contains?(val, ~s("test")) end)
     end
   end
 end

@@ -79,7 +79,7 @@ defmodule LiveVue.SharedPropsView do
     shared_vue_attrs = Enum.map(shared_props, &shared_prop_to_attr!/1)
 
     # Always inject v-socket if not already present
-    builtin_attrs = [{"v-socket", "get_in(assigns, [:socket])"}]
+    builtin_attrs = [{"v-socket", "assigns[:socket]"}]
 
     rewrite_live_vue_tags(template, builtin_attrs ++ shared_vue_attrs, caller)
   end
@@ -108,8 +108,8 @@ defmodule LiveVue.SharedPropsView do
             "Expected :prop, {:source, :prop}, or {[:nested, :source], :prop}"
   end
 
-  defp path_expr(path) do
-    "get_in(assigns, #{inspect(path)})"
+  defp path_expr([_ | _] = path) do
+    "assigns" <> Enum.map_join(path, fn segment -> "[#{inspect(segment)}]" end)
   end
 
   defp rewrite_live_vue_tags(template, attrs_to_inject, caller) do
@@ -122,7 +122,7 @@ defmodule LiveVue.SharedPropsView do
         IO.iodata_to_binary(Enum.reverse([template | acc]))
 
       {index, 2} ->
-        <<prefix::binary-size(index), rest::binary>> = template
+        <<prefix::binary-size(^index), rest::binary>> = template
 
         case parse_local_component_tag(rest) do
           {:ok, tag_name, attrs, close, remainder} ->

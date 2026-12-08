@@ -13,7 +13,8 @@ export default defineConfig({
     baseURL: "http://localhost:4004/",
   },
   webServer: {
-    command: "cd ../.. && MIX_ENV=e2e mix run test/e2e/test_helper.exs",
+    command: "cd ../.. && mix run test/e2e/test_helper.exs",
+    env: { ...process.env, MIX_ENV: "e2e" },
     url: "http://127.0.0.1:4004/health",
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,

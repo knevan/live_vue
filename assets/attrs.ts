@@ -34,18 +34,27 @@ export const getDiff = (el: HTMLElement, attributeName: string): Operation[] => 
  * A special case is made for the "JS.push" event, where the event is replaced with $event.
  */
 export const getHandlers = (el: HTMLElement, liveSocket: any): Record<string, (event: any) => void> => {
-  const handlers = getAttributeJson(el, "data-handlers") || {}
+  const handlers = getAttributeJson(el, "data-handlers")
+  if (!handlers) return {}
   const result: Record<string, (event: any) => void> = {}
   for (const handlerName in handlers) {
     const ops = handlers[handlerName]
     const snakeCaseName = `on${handlerName.charAt(0).toUpperCase() + handlerName.slice(1)}`
+    let parsedOps: [string, any, ...any[]][] | null = null
+    let needsEventValue = false
     result[snakeCaseName] = event => {
-      // a little bit of magic to replace the event with the value of the input
-      const parsedOps = JSON.parse(ops)
-      const replacedOps = parsedOps.map(([op, args, ...other]: [string, any, ...any[]]) => {
-        if (op === "push" && !args.value) args.value = event
-        return [op, args, ...other]
-      })
+      if (parsedOps === null) {
+        parsedOps = JSON.parse(ops)
+        needsEventValue = parsedOps!.some(([op, args]) => op === "push" && !args?.value)
+      }
+      if (!needsEventValue) {
+        liveSocket.execJS(el, ops)
+        return
+      }
+      // Replace missing value on JS.push with the dispatched event/value without mutating cached ops
+      const replacedOps = parsedOps!.map(([op, args, ...other]) =>
+        op === "push" && !args?.value ? [op, { ...args, value: event }, ...other] : [op, args, ...other]
+      )
       liveSocket.execJS(el, JSON.stringify(replacedOps))
     }
   }

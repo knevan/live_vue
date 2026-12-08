@@ -190,6 +190,21 @@ defmodule LiveVuePatchTest do
 
       assert serialize_deserialize(patches) == patches
     end
+
+    test "round-trips emoji and multi-byte UTF-16 surrogate pairs accurately" do
+      patches = [
+        %{op: "add", path: "/items/0", value: %{"emoji" => "🚀 café 日本語", "ok" => true}}
+      ]
+
+      assert serialize_deserialize(patches) == patches
+    end
+
+    test "encode_object handles plain JSON fast-path and special tilde/caret escaping" do
+      assert Patch.encode_object(%{"name" => "abc"}) == "{^name^:^abc^}"
+
+      complex = %{"tilde" => "~", "caret" => "^", "combo" => "~^\"~"}
+      assert complex |> Patch.encode_object() |> Patch.decode_object() == complex
+    end
   end
 
   defp serialize_deserialize(patches) do

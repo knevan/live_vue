@@ -7,11 +7,16 @@ vi.mock("vue", () => ({
   onMounted: vi.fn((fn: () => void) => fn()), // Execute immediately for testing
   onUnmounted: vi.fn((fn: () => void) => fn()), // Execute immediately for testing
   ref: vi.fn((initialValue: any) => ({ value: initialValue })),
+  computed: vi.fn((fn: () => any) => ({
+    get value() {
+      return fn()
+    },
+  })),
 }))
 
 // Import after mocking
-import { useLiveVue, useLiveEvent, useLiveNavigation, useEventReply, liveInjectKey } from "./use"
-import { inject } from "vue"
+import { useLiveVue, useLiveEvent, useLiveNavigation, useEventReply, useLiveConnection, liveInjectKey } from "./use"
+import { inject, onUnmounted } from "vue"
 
 const mockInject = inject as any
 
@@ -716,5 +721,91 @@ describe("useEventReply", () => {
 
     await execute()
     expect(data.value).toBe("response")
+  })
+})
+
+describe("useLiveConnection", () => {
+  let mockLive: LiveHook
+  let openCb: (() => void) | undefined
+  let closeCb: (() => void) | undefined
+  let errorCb: (() => void) | undefined
+  let unmountCallbacks: Array<() => void>
+  let mockSocket: any
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    openCb = undefined
+    closeCb = undefined
+    errorCb = undefined
+    unmountCallbacks = []
+
+    vi.mocked(onUnmounted).mockImplementation((fn: () => void) => {
+      unmountCallbacks.push(fn)
+    })
+
+    mockSocket = {
+      connectionState: vi.fn().mockReturnValue("connecting"),
+      conn: { mode: null },
+      onOpen: vi.fn((cb: () => void) => {
+        openCb = cb
+        return "open-ref"
+      }),
+      onClose: vi.fn((cb: () => void) => {
+        closeCb = cb
+        return "close-ref"
+      }),
+      onError: vi.fn((cb: () => void) => {
+        errorCb = cb
+        return "error-ref"
+      }),
+      off: vi.fn(),
+    }
+
+    mockLive = createMockLiveHook()
+    ;(mockLive.liveSocket as any).socket = mockSocket
+    mockInject.mockReturnValue(mockLive)
+  })
+
+  afterEach(() => {
+    vi.mocked(onUnmounted).mockImplementation((fn: () => void) => fn())
+  })
+
+  it("tracks connection state and WebTransport transport mode transitions", () => {
+    const { connectionState, isConnected, transport } = useLiveConnection()
+
+    expect(connectionState.value).toBe("connecting")
+    expect(isConnected.value).toBe(false)
+    expect(transport.value).toBe("unknown")
+
+    // Simulate WebTransportTransport connecting via WebTransport
+    mockSocket.conn.mode = "webtransport"
+    openCb?.()
+    expect(connectionState.value).toBe("open")
+    expect(isConnected.value).toBe(true)
+    expect(transport.value).toBe("webtransport")
+
+    // Simulate fallback to WebSocket
+    mockSocket.conn.mode = "websocket"
+    mockSocket.connectionState.mockReturnValue("open")
+    errorCb?.()
+    expect(transport.value).toBe("websocket")
+
+    closeCb?.()
+    expect(connectionState.value).toBe("closed")
+    expect(isConnected.value).toBe(false)
+
+    unmountCallbacks.forEach(fn => fn())
+    expect(mockSocket.off).toHaveBeenCalledWith(["open-ref", "close-ref", "error-ref"])
+  })
+
+  it("detects standard WebSocket and LongPoll transports without mode property", () => {
+    class LongPoll {}
+    mockSocket.conn = new LongPoll()
+    const lp = useLiveConnection()
+    expect(lp.transport.value).toBe("longpoll")
+
+    mockSocket.conn = Object.create(WebSocket.prototype)
+    const ws = useLiveConnection()
+    expect(ws.transport.value).toBe("websocket")
   })
 })

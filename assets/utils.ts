@@ -391,6 +391,8 @@ export function sanitizeId(input: string): string {
   return input.replace(/\./g, "_").replace(/\[|\]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "")
 }
 
+const utf8Decoder = new TextDecoder("utf-8")
+
 /**
  * Takes a string that has been encoded in UTF-8 and then Base64 and returns
  * a decoded JS string.
@@ -405,7 +407,7 @@ export const fromUtf8Base64 = (base64: string) => {
   for (let i = 0; i < utf8AsciiString.length; i++) {
     utf8Uint8Array[i] = utf8AsciiString.charCodeAt(i);
   }
-  return new TextDecoder("utf-8").decode(utf8Uint8Array);
+  return utf8Decoder.decode(utf8Uint8Array);
 }
 
 /**

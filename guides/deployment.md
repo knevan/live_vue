@@ -15,7 +15,7 @@ inside the BEAM — **no Node.js required in production**.
 
 1. Standard Phoenix deployment requirements
 2. Build assets before deployment (requires Node.js at **build time** only)
-3. QuickBEAM hex dependency (`{:quickbeam, "~> 0.8"}`)
+3. QuickBEAM hex dependency (`{:quickbeam, "~> 0.11.3"}`)
 
 ## Fly.io Deployment Guide
 
@@ -34,8 +34,8 @@ mix phx.gen.release --docker
 Update the generated Dockerfile to install Node.js in the **build stage only** (for compiling assets):
 
 ```dockerfile
-# Build Stage
-FROM hexpm/elixir:1.14.4-erlang-25.3.2-debian-bullseye-20230227-slim AS builder
+# Build Stage (Elixir 1.17+ / OTP 27+)
+FROM hexpm/elixir:1.17.3-erlang-27.3-debian-bookworm-slim AS builder
 
 # Set environment variables
 ...
@@ -144,7 +144,7 @@ For bare metal or VM deployments:
    - Inspect network requests
 
 3. **QuickBEAM Errors**
-   - Ensure `{:quickbeam, "~> 0.8"}` is in your dependencies
+   - Ensure `{:quickbeam, "~> 0.11.3"}` is in your dependencies
    - Verify server bundle was built correctly
 
 ## Next Steps

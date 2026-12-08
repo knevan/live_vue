@@ -67,6 +67,25 @@ const jsonMiddleware = (req, res, next) => {
  * @param {PluginOptions} [opts]
  * @returns {import("vite").Plugin}
  */
+function resolvePhoenixWtransportPath(config, opts) {
+  const candidates = new Set()
+  if (opts?.depsPath) {
+    candidates.add(path.resolve(opts.depsPath, "phoenix_wtransport/assets/js/phoenix_wtransport.js"))
+  }
+
+  for (const base of [config?.root, process.cwd()]) {
+    if (!base) continue
+    candidates.add(path.resolve(base, "deps/phoenix_wtransport/assets/js/phoenix_wtransport.js"))
+    candidates.add(path.resolve(base, "../deps/phoenix_wtransport/assets/js/phoenix_wtransport.js"))
+  }
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate
+  }
+
+  return null
+}
+
 function liveVuePlugin(opts = {}) {
   /** @type {import("vite").ResolvedConfig | undefined} */
   let config
@@ -77,12 +96,22 @@ function liveVuePlugin(opts = {}) {
     configResolved(resolvedConfig) {
       config = resolvedConfig
     },
-    resolveId(id) {
+    resolveId(id, importer, options) {
       if (id === ssrManifestModuleId) return resolvedSsrManifestModuleId
       // vue/server-renderer imports node:stream for its streaming API (renderToNodeStream),
       // but LiveVue only uses renderToString. Stub it out so the SSR bundle is self-contained
       // and can run in non-Node runtimes like QuickBEAM.
       if (config?.build?.ssr && id === "node:stream") return "\0stub:node:stream"
+
+      // Allow importing "phoenix_wtransport" directly from Mix deps when not installed in node_modules.
+      if (id === "phoenix_wtransport") {
+        if (typeof this?.resolve === "function") {
+          return this.resolve(id, importer, { ...options, skipSelf: true }).then(
+            resolved => resolved ?? resolvePhoenixWtransportPath(config, opts)
+          )
+        }
+        return resolvePhoenixWtransportPath(config, opts)
+      }
     },
     load(id) {
       if (id === "\0stub:node:stream") {

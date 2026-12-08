@@ -373,49 +373,82 @@ export const useEventReply = <T = any, P extends Record<string, any> | void = Re
   }
 }
 
+export type LiveConnectionTransport = "webtransport" | "websocket" | "longpoll" | "unknown"
+
 export interface UseLiveConnectionReturn {
   /** Reactive connection state: "connecting" | "open" | "closing" | "closed" */
   connectionState: Ref<string>
   /** Whether the socket is currently connected */
   isConnected: ComputedRef<boolean>
+  /** Active Phoenix transport mode ("webtransport" | "websocket" | "longpoll" | "unknown") */
+  transport: Ref<LiveConnectionTransport>
+}
+
+const detectSocketTransport = (socket: any): LiveConnectionTransport => {
+  const conn = socket?.conn
+  const mode = conn?.mode
+  if (mode === "webtransport" || mode === "websocket" || mode === "longpoll") {
+    return mode
+  }
+  if (typeof WebTransport !== "undefined" && conn instanceof WebTransport) {
+    return "webtransport"
+  }
+  if (typeof WebSocket !== "undefined" && conn instanceof WebSocket) {
+    return "websocket"
+  }
+  const ctorName = conn?.constructor?.name ?? socket?.transport?.name
+  if (ctorName === "LongPoll") return "longpoll"
+  if (ctorName === "WebSocket") return "websocket"
+  return "unknown"
 }
 
 /**
- * A composable for monitoring LiveView WebSocket connectivity status.
- * Provides reactive connection state and convenience methods.
- * @returns An object with reactive connection state and computed connection status
+ * A composable for monitoring LiveView socket connectivity status and active transport.
+ * Provides reactive connection state, connection status, and transport mode (e.g. WebTransport vs WebSocket).
+ * @returns An object with reactive connection state, computed connection status, and transport ref
  */
 export const useLiveConnection = (): UseLiveConnectionReturn => {
   const live = useLiveVue()
   const liveSocket = live.liveSocket
   if (!liveSocket) throw new Error("LiveSocket not initialized")
-  
+
   const socket = liveSocket.socket
   if (!socket) throw new Error("Socket not available")
 
-  // Initialize with current connection state
+  // Initialize with current connection state and transport
   const connectionState = ref(socket.connectionState())
-  
+  const transport = ref<LiveConnectionTransport>(detectSocketTransport(socket))
+
   // Computed convenience property
   const isConnected = computed(() => connectionState.value === "open")
+
+  const syncTransport = () => {
+    transport.value = detectSocketTransport(socket)
+  }
 
   let openRef: string | null = null
   let closeRef: string | null = null
   let errorRef: string | null = null
 
   onMounted(() => {
+    connectionState.value = socket.connectionState()
+    syncTransport()
+
     // Register connection event listeners
     openRef = socket.onOpen(() => {
       connectionState.value = "open"
+      syncTransport()
     })
-    
+
     closeRef = socket.onClose(() => {
       connectionState.value = "closed"
+      syncTransport()
     })
-    
+
     errorRef = socket.onError(() => {
       // Update state to reflect current socket state after error
       connectionState.value = socket.connectionState()
+      syncTransport()
     })
   })
 
@@ -430,5 +463,6 @@ export const useLiveConnection = (): UseLiveConnectionReturn => {
   return {
     connectionState,
     isConnected,
+    transport,
   }
 }
