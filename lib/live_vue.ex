@@ -262,8 +262,13 @@ defmodule LiveVue do
       %{value: {:__live_vue_unencodable__, struct}} = op ->
         %{op | value: Encoder.encode(struct, [])}
 
+      %{value: value} = op
+      when is_binary(value) or is_integer(value) or is_float(value) or is_atom(value) ->
+        op
+
       %{value: value} = op ->
-        %{op | value: Encoder.encode(value, [])}
+        encoded = Encoder.encode(value, [])
+        if encoded === value, do: op, else: %{op | value: encoded}
 
       op ->
         op

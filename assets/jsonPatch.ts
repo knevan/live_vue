@@ -463,7 +463,7 @@ export function applyPatchOperation<T>(
   return document
 }
 
-function resolveParentArrayForDomIdRemove(
+function resolveArrayAtPath(
   document: any,
   arrayPath: string,
   indexCache?: BatchIndexCache
@@ -501,6 +501,30 @@ function splitDomIdRemovePath(path: string): { arrayPath: string; targetId: stri
   const segment = readPathSegment(path, lastSlash + 1, path.length)
   if (!segment.startsWith("$$")) return null
   return { arrayPath: path.slice(0, lastSlash), targetId: segment.substring(2) }
+}
+
+function splitCoalescableUpsertPath(path: string): { arrayPath: string; segment: "-" | "0" } | null {
+  const lastSlash = path.lastIndexOf("/")
+  if (lastSlash === -1 || lastSlash + 2 !== path.length) return null
+  const ch = path.charCodeAt(lastSlash + 1)
+  if (ch === 45) return { arrayPath: path.slice(0, lastSlash), segment: "-" }
+  if (ch === 48) return { arrayPath: path.slice(0, lastSlash), segment: "0" }
+  return null
+}
+
+function applyLimitToArray(arr: any[], value: number, indexCache?: BatchIndexCache): void {
+  if (value >= 0) {
+    if (value < arr.length) {
+      arr.splice(value)
+      if (indexCache) indexCache.delete(toRaw(arr))
+    }
+  } else {
+    const keepCount = Math.abs(value)
+    if (keepCount < arr.length) {
+      arr.splice(0, arr.length - keepCount)
+      if (indexCache) indexCache.delete(toRaw(arr))
+    }
+  }
 }
 
 function applyBatchDomIdRemoves(
@@ -584,12 +608,76 @@ export function applyPatch<T>(document: T, patch: ReadonlyArray<Operation>): T {
             targetIds.push(parsed.targetId)
             j++
           }
-          const arr = resolveParentArrayForDomIdRemove(result, first.arrayPath, indexCache)
+          const arr = resolveArrayAtPath(result, first.arrayPath, indexCache)
           if (arr) {
             applyBatchDomIdRemoves(arr, targetIds, indexCache)
             i = j - 1
             continue
           }
+        }
+      }
+    }
+
+    // Coalesce repeated [upsert /arr/(-|0), limit /arr N] pairs into a single final limit
+    // when upserted __dom_id values are new and unique (flushing limit before any colliding __dom_id).
+    if (
+      indexCache &&
+      operation.op === "upsert" &&
+      i + 3 < patch.length &&
+      patch[i + 1].op === "limit" &&
+      patch[i + 2].op === "upsert" &&
+      patch[i + 3].op === "limit"
+    ) {
+      const firstUpsert = splitCoalescableUpsertPath(operation.path)
+      const firstLimit = patch[i + 1] as LimitOperation
+      const secondUpsert = splitCoalescableUpsertPath(patch[i + 2].path)
+      const secondLimit = patch[i + 3] as LimitOperation
+
+      if (
+        firstUpsert &&
+        secondUpsert &&
+        firstLimit.path === firstUpsert.arrayPath &&
+        secondUpsert.arrayPath === firstUpsert.arrayPath &&
+        secondLimit.path === firstUpsert.arrayPath &&
+        secondLimit.value === firstLimit.value
+      ) {
+        const arr = resolveArrayAtPath(result, firstUpsert.arrayPath, indexCache)
+        if (arr) {
+          const raw = toRaw(arr)
+          const limitValue = firstLimit.value
+          let entry = getOrBuildIndex(raw, indexCache)
+          let hasPendingLimit = false
+          let k = i
+
+          while (k + 1 < patch.length && patch[k].op === "upsert" && patch[k + 1].op === "limit") {
+            const curUpsert = patch[k] as UpsertOperation
+            const curLimit = patch[k + 1] as LimitOperation
+            const parsed = splitCoalescableUpsertPath(curUpsert.path)
+            if (!parsed || parsed.arrayPath !== firstUpsert.arrayPath || curLimit.path !== firstUpsert.arrayPath || curLimit.value !== limitValue) {
+              break
+            }
+
+            const domId = getDomId(curUpsert.value)
+            const isSafeToDefer = domId !== null && !entry.hasDuplicates && !entry.idSet.has(domId)
+
+            if (!isSafeToDefer && hasPendingLimit) {
+              applyLimitToArray(arr, limitValue, indexCache)
+              entry = getOrBuildIndex(raw, indexCache)
+              hasPendingLimit = false
+            }
+
+            result = applyPatchOperation(result, "upsert", curUpsert.path, curUpsert.value, undefined, indexCache)
+            entry = getOrBuildIndex(raw, indexCache)
+            hasPendingLimit = true
+            k += 2
+          }
+
+          if (hasPendingLimit) {
+            applyLimitToArray(arr, limitValue, indexCache)
+          }
+
+          i = k - 1
+          continue
         }
       }
     }

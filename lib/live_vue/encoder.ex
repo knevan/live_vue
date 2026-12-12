@@ -98,17 +98,58 @@ defimpl LiveVue.Encoder, for: Atom do
 end
 
 # Complex types that need recursive encoding
+# Fast-path primitive elements/values to avoid protocol dispatch and return unchanged containers without reallocation
 defimpl LiveVue.Encoder, for: List do
-  def encode(list, opts) do
-    Enum.map(list, &LiveVue.Encoder.encode(&1, opts))
+  def encode(list, opts), do: encode_list(list, list, 0, opts, false, [])
+
+  defp encode_list([], orig, _idx, _opts, false, _acc), do: orig
+  defp encode_list([], _orig, _idx, _opts, true, acc), do: :lists.reverse(acc)
+
+  defp encode_list([head | tail], orig, idx, opts, false, _acc)
+       when is_binary(head) or is_integer(head) or is_float(head) or is_atom(head) do
+    encode_list(tail, orig, idx + 1, opts, false, [])
   end
+
+  defp encode_list([head | tail], orig, idx, opts, true, acc)
+       when is_binary(head) or is_integer(head) or is_float(head) or is_atom(head) do
+    encode_list(tail, orig, idx + 1, opts, true, [head | acc])
+  end
+
+  defp encode_list([head | tail], orig, idx, opts, true, acc) do
+    encode_list(tail, orig, idx + 1, opts, true, [LiveVue.Encoder.encode(head, opts) | acc])
+  end
+
+  defp encode_list([head | tail], orig, idx, opts, false, _acc) do
+    encoded = LiveVue.Encoder.encode(head, opts)
+
+    if encoded === head do
+      encode_list(tail, orig, idx + 1, opts, false, [])
+    else
+      prefix = take_prefix_rev(orig, idx, [])
+      encode_list(tail, orig, idx + 1, opts, true, [encoded | prefix])
+    end
+  end
+
+  defp take_prefix_rev(_list, 0, acc), do: acc
+  defp take_prefix_rev([head | tail], n, acc), do: take_prefix_rev(tail, n - 1, [head | acc])
 end
 
 defimpl LiveVue.Encoder, for: Map do
   def encode(map, opts) do
-    Map.new(map, fn {key, value} ->
-      {key, LiveVue.Encoder.encode(value, opts)}
-    end)
+    encode_map(:maps.next(:maps.iterator(map)), map, opts)
+  end
+
+  defp encode_map(:none, acc, _opts), do: acc
+
+  defp encode_map({_key, value, iter}, acc, opts)
+       when is_binary(value) or is_integer(value) or is_float(value) or is_atom(value) do
+    encode_map(:maps.next(iter), acc, opts)
+  end
+
+  defp encode_map({key, value, iter}, acc, opts) do
+    encoded = LiveVue.Encoder.encode(value, opts)
+    acc = if encoded === value, do: acc, else: Map.put(acc, key, encoded)
+    encode_map(:maps.next(iter), acc, opts)
   end
 end
 

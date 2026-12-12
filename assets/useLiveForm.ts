@@ -249,6 +249,7 @@ export function useLiveForm<T extends object>(
   // Uses Object.keys + `in` instead of hasOwnProperty to avoid expensive getOwnPropertyDescriptor Proxy traps.
   function formValuesEqual(a: any, b: any): boolean {
     if (a === b) return true
+    if (Number.isNaN(a) && Number.isNaN(b)) return true
     if (a == null || b == null) return false
     if (typeof a !== "object" || typeof b !== "object") return false
 

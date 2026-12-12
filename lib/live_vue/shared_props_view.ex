@@ -81,7 +81,12 @@ defmodule LiveVue.SharedPropsView do
     # Always inject v-socket if not already present
     builtin_attrs = [{"v-socket", "assigns[:socket]"}]
 
-    rewrite_live_vue_tags(template, builtin_attrs ++ shared_vue_attrs, caller)
+    attrs_to_inject =
+      Enum.map(builtin_attrs ++ shared_vue_attrs, fn {name, expr} ->
+        {name, expr, Regex.compile!("\\b#{Regex.escape(name)}\\s*=")}
+      end)
+
+    rewrite_live_vue_tags(template, attrs_to_inject, caller)
   end
 
   @doc false
@@ -201,12 +206,12 @@ defmodule LiveVue.SharedPropsView do
 
   defp inject_missing_attrs(tag_name, attrs, close, attrs_to_inject) do
     missing_attrs =
-      Enum.reject(attrs_to_inject, fn {name, _expr} ->
-        Regex.match?(~r/\b#{Regex.escape(name)}\s*=/, attrs)
+      Enum.reject(attrs_to_inject, fn {_name, _expr, regex} ->
+        Regex.match?(regex, attrs)
       end)
 
     injected =
-      Enum.map(missing_attrs, fn {name, expr} ->
+      Enum.map(missing_attrs, fn {name, expr, _regex} ->
         ["\n      ", name, "={", expr, "}"]
       end)
 

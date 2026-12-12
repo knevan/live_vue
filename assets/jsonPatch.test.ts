@@ -1023,5 +1023,70 @@ describe("limit operation", () => {
       expect(warnSpy).toHaveBeenCalledTimes(1)
       warnSpy.mockRestore()
     })
+
+    it("should coalesce repeated upsert+limit pairs for append and prepend with identical results", () => {
+      const docAppend = {
+        items: [
+          { __dom_id: "item-1", name: "1" },
+          { __dom_id: "item-2", name: "2" },
+        ],
+      }
+      const appendPatch: Operation[] = [
+        { op: "upsert", path: "/items/-", value: { __dom_id: "item-3", name: "3" } },
+        { op: "limit", path: "/items", value: -3 },
+        { op: "upsert", path: "/items/-", value: { __dom_id: "item-4", name: "4" } },
+        { op: "limit", path: "/items", value: -3 },
+        { op: "upsert", path: "/items/-", value: { __dom_id: "item-5", name: "5" } },
+        { op: "limit", path: "/items", value: -3 },
+      ]
+      applyPatch(docAppend, appendPatch)
+      expect(docAppend.items).toEqual([
+        { __dom_id: "item-3", name: "3" },
+        { __dom_id: "item-4", name: "4" },
+        { __dom_id: "item-5", name: "5" },
+      ])
+
+      const docPrepend = {
+        items: [
+          { __dom_id: "item-1", name: "1" },
+          { __dom_id: "item-2", name: "2" },
+        ],
+      }
+      const prependPatch: Operation[] = [
+        { op: "upsert", path: "/items/0", value: { __dom_id: "item-3", name: "3" } },
+        { op: "limit", path: "/items", value: 3 },
+        { op: "upsert", path: "/items/0", value: { __dom_id: "item-4", name: "4" } },
+        { op: "limit", path: "/items", value: 3 },
+      ]
+      applyPatch(docPrepend, prependPatch)
+      expect(docPrepend.items).toEqual([
+        { __dom_id: "item-4", name: "4" },
+        { __dom_id: "item-3", name: "3" },
+        { __dom_id: "item-1", name: "1" },
+      ])
+    })
+
+    it("should flush pending limit before re-upserting an evicted __dom_id", () => {
+      const doc = {
+        items: [
+          { __dom_id: "a1", name: "old-a1" },
+          { __dom_id: "a2", name: "a2" },
+          { __dom_id: "a3", name: "a3" },
+        ],
+      }
+      // Step-by-step: b1 evicts a1 -> [a2, a3, b1]; then a1 is re-inserted at end -> [a3, b1, new-a1]
+      const patch: Operation[] = [
+        { op: "upsert", path: "/items/-", value: { __dom_id: "b1", name: "b1" } },
+        { op: "limit", path: "/items", value: -3 },
+        { op: "upsert", path: "/items/-", value: { __dom_id: "a1", name: "new-a1" } },
+        { op: "limit", path: "/items", value: -3 },
+      ]
+      applyPatch(doc, patch)
+      expect(doc.items).toEqual([
+        { __dom_id: "a3", name: "a3" },
+        { __dom_id: "b1", name: "b1" },
+        { __dom_id: "a1", name: "new-a1" },
+      ])
+    })
   })
 })
