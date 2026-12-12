@@ -245,6 +245,53 @@ export function useLiveForm<T extends object>(
   const fieldCache = new Map<string, FormField<any>[]>()
   const fieldArrayCache = new Map<string, FormFieldArray<any>>()
 
+  // Short-circuiting structural equality matching JSON.stringify semantics (ignores undefined object keys).
+  // Uses Object.keys + `in` instead of hasOwnProperty to avoid expensive getOwnPropertyDescriptor Proxy traps.
+  function formValuesEqual(a: any, b: any): boolean {
+    if (a === b) return true
+    if (a == null || b == null) return false
+    if (typeof a !== "object" || typeof b !== "object") return false
+
+    if (a instanceof Date && b instanceof Date) {
+      return a.getTime() === b.getTime()
+    }
+
+    const isArrA = Array.isArray(a)
+    if (isArrA !== Array.isArray(b)) return false
+
+    if (isArrA) {
+      const len = a.length
+      if (len !== b.length) return false
+      for (let i = 0; i < len; i++) {
+        if (!formValuesEqual(a[i], b[i])) return false
+      }
+      return true
+    }
+
+    const keysA = Object.keys(a)
+    let definedA = 0
+    for (let i = 0; i < keysA.length; i++) {
+      const key = keysA[i]
+      const valA = a[key]
+      if (valA === undefined) continue
+      definedA++
+      const valB = b[key]
+      if (valB === undefined || !formValuesEqual(valA, valB)) return false
+    }
+
+    const keysB = Object.keys(b)
+    if (definedA === keysA.length && keysB.length === definedA) {
+      return true
+    }
+
+    let definedB = 0
+    for (let i = 0; i < keysB.length; i++) {
+      if (b[keysB[i]] !== undefined) definedB++
+    }
+
+    return definedA === definedB
+  }
+
   // Helper function to check if any errors exist in nested error structure
   function hasAnyErrors(errors: any): boolean {
     if (Array.isArray(errors)) {
@@ -257,10 +304,15 @@ export function useLiveForm<T extends object>(
       }
 
       // If first item is object, it's an array of nested error objects
-      return errors.some(item => hasAnyErrors(item))
+      for (let i = 0; i < errors.length; i++) {
+        if (hasAnyErrors(errors[i])) return true
+      }
+      return false
     }
     if (typeof errors === "object" && errors !== null) {
-      return Object.values(errors).some(value => hasAnyErrors(value))
+      for (const key in errors) {
+        if (Object.prototype.hasOwnProperty.call(errors, key) && hasAnyErrors(errors[key])) return true
+      }
     }
     return false
   }
@@ -268,9 +320,7 @@ export function useLiveForm<T extends object>(
   // Form-level computed properties
   const isValid = computed(() => !hasAnyErrors(currentErrors))
 
-  const isDirty = computed(() => {
-    return JSON.stringify(currentValues) !== JSON.stringify(initialValues)
-  })
+  const isDirty = computed(() => !formValuesEqual(currentValues, initialValues))
 
   const isTouched = computed(() => {
     return submitCount.value > 0 || touchedFields.size > 0
@@ -340,12 +390,36 @@ export function useLiveForm<T extends object>(
     const fieldIsValid = computed(() => fieldErrors.value.length === 0)
     const fieldIsTouched = computed(() => submitCount.value > 0 || touchedFields.has(path))
     const fieldIsDirty = computed(() => {
+      const currentVal = fieldValue.value
       const initialVal = getValueByPath(initialValues, keys)
-      return JSON.stringify(fieldValue.value) !== JSON.stringify(initialVal)
+      return currentVal !== initialVal && !formValuesEqual(currentVal, initialVal)
     })
 
     const setTouched = () => touchedFields.add(path)
     const isMultiCheckboxValue = options.type === "checkbox" && Array.isArray(fieldValue.value)
+    const checkboxValue = options.value !== undefined ? options.value : true
+
+    // Hoist input handler out of computed so keystrokes don't allocate a new closure
+    const onInput = isMultiCheckboxValue
+      ? (event: Event) => {
+          const target = event.target as HTMLInputElement
+          const currentArray = fieldValue.value as V[]
+          const idx = currentArray.indexOf(options.value)
+          if (target.checked && idx === -1) {
+            currentArray.push(options.value)
+          } else if (!target.checked && idx !== -1) {
+            currentArray.splice(idx, 1)
+          }
+        }
+      : options.type === "checkbox"
+      ? (event: Event) => {
+          const target = event.target as HTMLInputElement
+          fieldValue.value = target.checked ? checkboxValue : null
+        }
+      : (event: Event) => {
+          const target = event.target as HTMLInputElement
+          fieldValue.value = target.value as V
+        }
 
     const fieldInputAttrs = computed(() => {
       const baseAttrs = {
@@ -353,6 +427,7 @@ export function useLiveForm<T extends object>(
         id: fieldId,
         type: options.type,
         onBlur: setTouched,
+        onInput,
         "aria-invalid": !fieldIsValid.value,
         ...(fieldErrors.value.length > 0 ? { "aria-describedby": `${fieldId}-error` } : {}),
       }
@@ -363,37 +438,18 @@ export function useLiveForm<T extends object>(
           ...baseAttrs,
           value: options.value,
           checked: ((fieldValue.value as V[]) || []).includes(options.value),
-          onInput: (event: Event) => {
-            const target = event.target as HTMLInputElement
-            const currentArray = fieldValue.value as V[]
-            const idx = currentArray.indexOf(options.value)
-            if (target.checked && idx === -1) {
-              currentArray.push(options.value)
-            } else if (!target.checked && idx !== -1) {
-              currentArray.splice(idx, 1)
-            }
-          },
         }
       } else if (options.type === "checkbox") {
-        const optionsValue = options.value !== undefined ? options.value : true
         return {
           ...baseAttrs,
           value: options.value,
-          checked: fieldValue.value === optionsValue,
-          onInput: (event: Event) => {
-            const target = event.target as HTMLInputElement
-            fieldValue.value = target.checked ? optionsValue : null
-          },
+          checked: fieldValue.value === checkboxValue,
         }
       } else {
         // Regular input
         return {
           ...baseAttrs,
           value: fieldValue.value,
-          onInput: (event: Event) => {
-            const target = event.target as HTMLInputElement
-            fieldValue.value = target.value as V
-          },
         }
       }
     })
@@ -515,10 +571,17 @@ export function useLiveForm<T extends object>(
   }
 
   // Watch for server updates to the form
-  // setTimeout ensures updates are processed after current execution cycle
+  // Coalesce macrotask updates and clean up pending timer on scope dispose
+  let pendingServerUpdateTimer: ReturnType<typeof setTimeout> | null = null
   const stopWatchingForm = watch(
     () => toValue(form),
-    () => setTimeout(() => updateFromServer(toValue(form)), 0),
+    () => {
+      if (pendingServerUpdateTimer !== null) clearTimeout(pendingServerUpdateTimer)
+      pendingServerUpdateTimer = setTimeout(() => {
+        pendingServerUpdateTimer = null
+        updateFromServer(toValue(form))
+      }, 0)
+    },
     { deep: true }
   )
 
@@ -563,6 +626,10 @@ export function useLiveForm<T extends object>(
   // Clean up watchers when component unmounts
   onScopeDispose(() => {
     stopWatchingForm()
+    if (pendingServerUpdateTimer !== null) {
+      clearTimeout(pendingServerUpdateTimer)
+      pendingServerUpdateTimer = null
+    }
   })
 
   const formInstance = {

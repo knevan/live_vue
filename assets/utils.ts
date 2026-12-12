@@ -28,48 +28,87 @@ export const flatMapKeys = <T>(
     return acc
   }, {} as Record<string, T>)
 
+interface ComponentLookupCache {
+  suffixIndex: Map<string, [string, ComponentOrComponentPromise][]>
+  keyCount: number
+}
+
+const componentLookupCache = new WeakMap<ComponentMap, ComponentLookupCache>()
+
+const buildComponentLookupCache = (components: ComponentMap): ComponentLookupCache => {
+  const suffixIndex = new Map<string, [string, ComponentOrComponentPromise][]>()
+  let keyCount = 0
+
+  for (const key in components) {
+    if (!Object.prototype.hasOwnProperty.call(components, key)) continue
+    keyCount++
+    const value = components[key]
+    const keyParts = key.split("/")
+
+    if (keyParts[keyParts.length - 1] === "index.vue") {
+      keyParts.pop()
+    } else {
+      keyParts[keyParts.length - 1] = keyParts[keyParts.length - 1].replace(/\.vue$/, "")
+    }
+
+    let suffix = ""
+    for (let i = keyParts.length - 1; i >= 0; i--) {
+      suffix = i === keyParts.length - 1 ? keyParts[i] : `${keyParts[i]}/${suffix}`
+      let list = suffixIndex.get(suffix)
+      if (!list) {
+        list = []
+        suffixIndex.set(suffix, list)
+      }
+      list.push([key, value])
+    }
+  }
+
+  const cache = { suffixIndex, keyCount }
+  componentLookupCache.set(components, cache)
+  return cache
+}
+
+const normalizeComponentName = (name: string): string | null => {
+  if (!name.endsWith(".vue") && name.indexOf("index") === -1) return name
+  const parts = name
+    .replace(/\.vue$/, "")
+    .split("/")
+    .filter(part => part !== "index")
+  return parts.length === 0 ? null : parts.join("/")
+}
+
 /**
  * Finds a component by name or path suffix.
  * @returns The component if found, otherwise throws an error with a list of available components.
  */
 export const findComponent = (components: ComponentMap, name: string): ComponentOrComponentPromise => {
-  const nameParts = name.replace(/\.vue$/, '').split('/').filter(part => part !== 'index')
-  const matches: [string, ComponentOrComponentPromise][] = []
+  const normalized = normalizeComponentName(name)
+  let matches: [string, ComponentOrComponentPromise][] | undefined
 
-  for (const [key, value] of Object.entries(components)) {
-    let keyParts = key.split('/')
-    
-    if (keyParts[keyParts.length - 1] === 'index.vue') {
-      keyParts = keyParts.slice(0, -1)
-    } else {
-      keyParts[keyParts.length - 1] = keyParts[keyParts.length - 1].replace(/\.vue$/, '')
+  if (normalized === null) {
+    matches = Object.entries(components)
+  } else {
+    let cache = componentLookupCache.get(components)
+    if (!cache) {
+      cache = buildComponentLookupCache(components)
     }
-    
-    if (nameParts.length <= keyParts.length) {
-      let isMatch = true
-      for (let i = 0; i < nameParts.length; i++) {
-        const keyPart = keyParts[keyParts.length - nameParts.length + i]
-        if (nameParts[i] !== keyPart) {
-          isMatch = false
-          break
-        }
-      }
-      
-      if (isMatch) {
-        matches.push([key, value])
-      }
+    matches = cache.suffixIndex.get(normalized)
+
+    // Re-index once on miss if components map was mutated dynamically
+    if (!matches && Object.keys(components).length !== cache.keyCount) {
+      cache = buildComponentLookupCache(components)
+      matches = cache.suffixIndex.get(normalized)
     }
   }
 
-  if (matches.length === 1) return matches[0][1]
+  if (matches && matches.length === 1) return matches[0][1]
 
-  if (matches.length > 1) {
-    const matchList = matches.map(([key]) => key).join('\n')
+  if (matches && matches.length > 1) {
+    const matchList = matches.map(([key]) => key).join("\n")
     throw new Error(`Component '${name}' is ambiguous. Found multiple matches:\n\n${matchList}\n\n`)
   }
 
   // a helpful message for the user
-
   const availableComponents = Object.keys(components)
     .map(key => key.replace("../../lib/", "").replace("/index.vue", "").replace(".vue", "").replace("./", ""))
     .filter(key => !key.startsWith("_build"))
@@ -80,19 +119,30 @@ export const findComponent = (components: ComponentMap, name: string): Component
 
 export function deepToRaw<T>(sourceObj: T): T {
   const objectIterator = (input: any): any => {
-    if (Array.isArray(input)) {
-      return input.map(item => objectIterator(item))
-    }
+    if (input === null || typeof input !== "object") return input
     if (isRef(input) || isReactive(input) || isProxy(input)) {
-      return objectIterator(toRaw(input))
+      const raw = toRaw(input)
+      if (raw !== input) return objectIterator(raw)
     }
-    if (input && typeof input === "object") {
-      return Object.keys(input).reduce((acc, key) => {
-        acc[key as keyof typeof acc] = objectIterator(input[key])
-        return acc
-      }, {} as T)
+    if (Array.isArray(input)) {
+      const len = input.length
+      const result = new Array(len)
+      for (let i = 0; i < len; i++) {
+        result[i] = objectIterator(input[i])
+      }
+      return result
     }
-    return input
+    const proto = Object.getPrototypeOf(input)
+    if (proto !== Object.prototype && proto !== null) {
+      return input
+    }
+    const acc: Record<string, any> = {}
+    for (const key in input) {
+      if (Object.prototype.hasOwnProperty.call(input, key)) {
+        acc[key] = objectIterator(input[key])
+      }
+    }
+    return acc
   }
 
   return objectIterator(sourceObj)
@@ -157,12 +207,37 @@ export function deepAssign(target: any, source: any) {
   return target
 }
 
-export function deepCopy<T>(obj: T): T {
-  if (structuredClone) {
-    return structuredClone(deepToRaw(obj))
-  } else {
-    return JSON.parse(JSON.stringify(obj))
+function cloneValue(input: any): any {
+  if (input === null || typeof input !== "object") return input
+  const raw = isProxy(input) || isReactive(input) ? toRaw(input) : input
+
+  if (Array.isArray(raw)) {
+    const len = raw.length
+    const copy = new Array(len)
+    for (let i = 0; i < len; i++) {
+      copy[i] = cloneValue(raw[i])
+    }
+    return copy
   }
+
+  if (raw instanceof Date) return new Date(raw.getTime())
+
+  const proto = Object.getPrototypeOf(raw)
+  if (proto === Object.prototype || proto === null) {
+    const copy: Record<string, any> = {}
+    for (const key in raw) {
+      if (Object.prototype.hasOwnProperty.call(raw, key)) {
+        copy[key] = cloneValue(raw[key])
+      }
+    }
+    return copy
+  }
+
+  return typeof structuredClone === "function" ? structuredClone(raw) : raw
+}
+
+export function deepCopy<T>(obj: T): T {
+  return cloneValue(obj)
 }
 
 import { ref, computed, type ComputedRef } from "vue"
@@ -369,18 +444,35 @@ export function replaceReactiveObject(target: any, source: any) {
 export function deepEqual(a: any, b: any): boolean {
   if (a === b) return true
   if (a == null || b == null) return false
-  if (typeof a !== 'object' || typeof b !== 'object') return false
-  
-  const keysA = Object.keys(a).sort()
-  const keysB = Object.keys(b).sort()
-  
-  if (keysA.length !== keysB.length) return false
-  
-  for (let i = 0; i < keysA.length; i++) {
-    if (keysA[i] !== keysB[i]) return false
-    if (!deepEqual(a[keysA[i]], b[keysB[i]])) return false
+  if (typeof a !== "object" || typeof b !== "object") return false
+
+  if (a instanceof Date && b instanceof Date) {
+    return a.getTime() === b.getTime()
   }
-  
+
+  const isArrA = Array.isArray(a)
+  if (isArrA !== Array.isArray(b)) return false
+
+  if (isArrA) {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqual(a[i], b[i])) return false
+    }
+    return true
+  }
+
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+
+  if (keysA.length !== keysB.length) return false
+
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]
+    const valB = b[key]
+    if (valB === undefined && !Object.prototype.hasOwnProperty.call(b, key)) return false
+    if (!deepEqual(a[key], valB)) return false
+  }
+
   return true
 }
 

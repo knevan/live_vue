@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest"
-import { findComponent, toUtf8Base64, fromUtf8Base64 } from "./utils"
+import { reactive } from "vue"
+import { findComponent, deepCopy, deepEqual, toUtf8Base64, fromUtf8Base64 } from "./utils"
 import type { ComponentMap } from "./types"
 
 describe("findComponent", () => {
@@ -132,6 +133,49 @@ describe("findComponent", () => {
     }
 
     expect(() => findComponent(components, "")).toThrow("Component '' not found!")
+  })
+
+  it("should return cached results and re-index when components are dynamically added", () => {
+    const components: ComponentMap = {
+      "../../lib/live_vue/web/pages/workspace.vue": MockWorkspaceComponent,
+    }
+
+    expect(findComponent(components, "workspace")).toBe(MockWorkspaceComponent)
+    expect(findComponent(components, "workspace")).toBe(MockWorkspaceComponent)
+
+    components["../../lib/live_vue/web/pages/create-workspace.vue"] = MockCreateWorkspaceComponent
+    expect(findComponent(components, "create-workspace")).toBe(MockCreateWorkspaceComponent)
+  })
+})
+
+describe("deepCopy and deepEqual", () => {
+  it("should deep copy Vue reactive proxies, nested objects, arrays, and Dates", () => {
+    const date = new Date("2026-01-01T00:00:00Z")
+    const original = reactive({
+      name: "Alice",
+      nested: { count: 1, tags: ["a", "b"] },
+      createdAt: date,
+    })
+
+    const cloned = deepCopy(original)
+
+    expect(cloned).toEqual({
+      name: "Alice",
+      nested: { count: 1, tags: ["a", "b"] },
+      createdAt: date,
+    })
+    expect(cloned.nested).not.toBe(original.nested)
+    expect(cloned.nested.tags).not.toBe(original.nested.tags)
+    expect(cloned.createdAt).not.toBe(date)
+    expect(cloned.createdAt.getTime()).toBe(date.getTime())
+  })
+
+  it("should compare objects, arrays, and Dates accurately with deepEqual", () => {
+    expect(deepEqual({ a: 1, b: [2, 3] }, { b: [2, 3], a: 1 })).toBe(true)
+    expect(deepEqual({ a: 1, b: [2, 3] }, { a: 1, b: [2, 4] })).toBe(false)
+    expect(deepEqual([], {})).toBe(false)
+    expect(deepEqual(new Date("2026-01-01"), new Date("2026-01-01"))).toBe(true)
+    expect(deepEqual(new Date("2026-01-01"), new Date("2026-01-02"))).toBe(false)
   })
 })
 
