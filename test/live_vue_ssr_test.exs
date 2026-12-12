@@ -211,4 +211,43 @@ defmodule LiveVue.SSRTest do
       end
     end
   end
+
+  describe "LiveVue.InjectedSSR preload link deduplication" do
+    defmodule SharedPreloadRenderer do
+      @moduledoc false
+      @behaviour SSR
+
+      @impl true
+      def render("Layout", _props, slots) do
+        shared = ~s(<link rel="modulepreload" crossorigin href="/assets/vue.js">)
+        own = ~s(<link rel="modulepreload" crossorigin href="/assets/layout.js">)
+        %{preloadLinks: shared <> own, html: "<main>#{slots["default"]}</main>"}
+      end
+
+      @impl true
+      def render("Page", _props, _slots) do
+        shared = ~s(<link rel="modulepreload" crossorigin href="/assets/vue.js">)
+        own = ~s(<link rel="modulepreload" crossorigin href="/assets/page.js">)
+        %{preloadLinks: shared <> own, html: "<article>Page</article>"}
+      end
+    end
+
+    test "deduplicates shared preload links across parent and injected child" do
+      Application.put_env(:live_vue, :ssr_module, SharedPreloadRenderer)
+
+      root = %{id: "layout", name: "Layout", props: %{}, slots: %{}}
+      child = %{id: "page", name: "Page", props: %{}, slots: %{}}
+
+      fragment = LiveVue.InjectedSSR.prepare(root, nil, nil)
+      nil = LiveVue.InjectedSSR.prepare(child, "layout", nil)
+
+      preload_links = Phoenix.HTML.Safe.to_iodata(fragment.preloadLinks)
+      html = Phoenix.HTML.Safe.to_iodata(fragment.html)
+
+      assert html == "<main><article>Page</article></main>"
+      assert length(String.split(preload_links, "/assets/vue.js")) - 1 == 1
+      assert preload_links =~ "/assets/page.js"
+      assert preload_links =~ "/assets/layout.js"
+    end
+  end
 end

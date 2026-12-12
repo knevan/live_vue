@@ -106,8 +106,10 @@ export function renderPreloadLinks(modules: SSRContext["modules"], manifest: Man
           const filename = basename(file)
           if (manifest[filename]) {
             for (const depFile of manifest[filename]) {
-              links += renderPreloadLink(depFile)
-              seen.add(depFile)
+              if (!seen.has(depFile)) {
+                links += renderPreloadLink(depFile)
+                seen.add(depFile)
+              }
             }
           }
           links += renderPreloadLink(file)

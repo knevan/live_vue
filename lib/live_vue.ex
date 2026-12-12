@@ -483,8 +483,11 @@ defmodule LiveVue do
   defp do_sigil({:<<>>, _meta, [string]}, [], caller) do
     path = "./assets/vue/_build/#{caller.module}.vue"
 
-    with :ok <- File.mkdir_p(Path.dirname(path)) do
-      File.write!(path, string)
+    # Skip writing unchanged files so Vite file watchers don't trigger unnecessary rebuilds
+    if File.read(path) != {:ok, string} do
+      with :ok <- File.mkdir_p(Path.dirname(path)) do
+        File.write!(path, string)
+      end
     end
 
     quote do

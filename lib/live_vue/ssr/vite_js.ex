@@ -21,9 +21,9 @@ defmodule LiveVue.SSR.ViteJS do
     url = vite_path("/ssr_render")
     params = {String.to_charlist(url), [], ~c"application/json", data}
 
-    case :httpc.request(:post, params, [], []) do
+    case :httpc.request(:post, params, [], body_format: :binary) do
       {:ok, {{_, 200, _}, _headers, body}} ->
-        :erlang.list_to_binary(body)
+        body
 
       {:ok, {{_, 500, _}, _headers, body}} ->
         case Jason.decode(body) do

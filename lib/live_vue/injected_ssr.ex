@@ -124,17 +124,26 @@ defmodule LiveVue.InjectedSSR do
     else
       seen = MapSet.put(seen, component.id)
 
-      {slot_html, preload_links} =
-        injections
-        |> Map.get(component.id, %{})
-        |> Enum.reduce({%{}, ""}, fn {slot, child}, {slots, links} ->
-          child_render = render_component(child, injections, seen)
-          {Map.put(slots, slot, child_render.html), links <> child_render.preloadLinks}
-        end)
+      child_injections = Map.get(injections, component.id, %{})
 
-      case SSR.render(component.name, component.props, Map.merge(component.slots, slot_html)) do
+      {slot_html, preload_links} =
+        if map_size(child_injections) == 0 do
+          {%{}, ""}
+        else
+          Enum.reduce(child_injections, {%{}, ""}, fn {slot, child}, {slots, links} ->
+            child_render = render_component(child, injections, seen)
+            {Map.put(slots, slot, child_render.html), merge_preload_links(links, child_render.preloadLinks)}
+          end)
+        end
+
+      merged_slots =
+        if map_size(slot_html) == 0,
+          do: component.slots,
+          else: Map.merge(component.slots, slot_html)
+
+      case SSR.render(component.name, component.props, merged_slots) do
         %{preloadLinks: links, html: html} ->
-          %{preloadLinks: preload_links <> links, html: html}
+          %{preloadLinks: merge_preload_links(preload_links, links), html: html}
 
         {:error, message} ->
           Logger.error("Vue SSR error: #{message}")
@@ -144,6 +153,24 @@ defmodule LiveVue.InjectedSSR do
   rescue
     SSR.NotConfigured ->
       %{preloadLinks: "", html: ""}
+  end
+
+  defp merge_preload_links("", links), do: links
+  defp merge_preload_links(links, ""), do: links
+
+  defp merge_preload_links(existing, incoming) do
+    combined = existing <> incoming
+
+    case Regex.scan(~r/<link\b[^>]*>/, combined) do
+      [] ->
+        combined
+
+      matches ->
+        matches
+        |> List.flatten()
+        |> Enum.uniq()
+        |> Enum.join()
+    end
   end
 
   defp ensure_state do

@@ -41,15 +41,16 @@ const jsonResponse = (res, statusCode, data) => {
  * @param {() => Promise<void>} next
  */
 const jsonMiddleware = (req, res, next) => {
-  let data = ""
+  /** @type {Buffer[]} */
+  const chunks = []
 
   req.on("data", chunk => {
-    data += chunk
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk)
   })
 
   req.on("end", () => {
     try {
-      req.body = JSON.parse(data)
+      req.body = JSON.parse(Buffer.concat(chunks).toString("utf8"))
       next()
     } catch (error) {
       jsonResponse(res, 400, { error: "Invalid JSON" })

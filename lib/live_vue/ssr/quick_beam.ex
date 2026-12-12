@@ -145,10 +145,8 @@ defmodule LiveVue.SSR.QuickBEAM do
       owner = Process.whereis(__MODULE__)
 
       case :persistent_term.get(__MODULE__, nil) do
-        %{owner: ^owner, pool: pool, timeout: timeout} ->
-          target = pick_target(pool)
-          call_opts = if is_integer(timeout) and timeout > 0, do: [timeout: timeout], else: []
-          {target, call_opts}
+        %{owner: ^owner, pool: pool, call_opts: call_opts} ->
+          {pick_target(pool), call_opts}
 
         _ ->
           {__MODULE__, []}
@@ -163,7 +161,8 @@ defmodule LiveVue.SSR.QuickBEAM do
     end
 
     defp store_runtime_config(owner, pool, timeout) do
-      :persistent_term.put(__MODULE__, %{owner: owner, pool: pool, timeout: timeout})
+      call_opts = if is_integer(timeout) and timeout > 0, do: [timeout: timeout], else: []
+      :persistent_term.put(__MODULE__, %{owner: owner, pool: pool, call_opts: call_opts})
     end
 
     defp merged_opts(opts) do

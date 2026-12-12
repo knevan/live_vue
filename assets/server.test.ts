@@ -113,4 +113,16 @@ describe("renderPreloadLinks", () => {
     expect(result).toContain(`href="/assets/dep.js"`)
     expect(result).toContain(`href="/assets/chunk-abc.mjs"`)
   })
+
+  it("deduplicates shared transitive dependencies across multiple chunks", () => {
+    const manifest = {
+      "A.vue": ["/assets/chunk-a.mjs"],
+      "B.vue": ["/assets/chunk-b.mjs"],
+      "chunk-a.mjs": ["/assets/shared-dep.js"],
+      "chunk-b.mjs": ["/assets/shared-dep.js"],
+    }
+    const result = renderPreloadLinks(["A.vue", "B.vue"], manifest)
+    const sharedDepCount = result.split("/assets/shared-dep.js").length - 1
+    expect(sharedDepCount).toBe(1)
+  })
 })
