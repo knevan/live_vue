@@ -3,7 +3,12 @@ import type { LiveHook } from "./types.js"
 import { liveInjectKey, hooksById } from "./use.js"
 import { getSlots, type SlotMap } from "./attrs.js"
 
-type InjectorEntry = { targetId: string; slotName: string; component: any }
+type InjectorEntry = {
+  targetId: string
+  slotName: string
+  component: any
+  renderSlot: (slotProps?: Record<string, any>) => any
+}
 const injectors = new Map<string, InjectorEntry>()
 const targetSlots = new Map<string, Map<string, string>>()
 
@@ -45,13 +50,16 @@ export const syncSlots = (targetId: string | null) => {
   if (injected) {
     for (const [slotName, injectorId] of injected) {
       const entry = injectors.get(injectorId)
-      if (entry) hookSlots[slotName] = renderInjectionSlot(injectorId, entry.component)
+      if (entry && hookSlots[slotName] !== entry.renderSlot) {
+        hookSlots[slotName] = entry.renderSlot
+      }
     }
   }
 }
 
 export const registerInjector = (id: string, targetId: string, slotName: string, component: any) => {
-  injectors.set(id, { targetId, slotName, component })
+  // Cache the wrapper component once per injector so parent updates preserve child Vue state
+  injectors.set(id, { targetId, slotName, component, renderSlot: renderInjectionSlot(id, component) })
   const slots = targetSlots.get(targetId) ?? new Map<string, string>()
   slots.set(slotName, id)
   targetSlots.set(targetId, slots)

@@ -16,10 +16,10 @@ export const decodeCompactPatch = (payload: string | null): Operation[] => {
 
     const op = opFromCode(code)
     const pathLength = readLength(payload, offset)
-    offset = pathLength.offset
+    offset = nextOffset
 
-    const path = payload.slice(offset, offset + pathLength.value)
-    offset += pathLength.value
+    const path = payload.slice(offset, offset + pathLength)
+    offset += pathLength
 
     if (op === "remove") {
       operations.push({ op, path })
@@ -39,10 +39,10 @@ export const decodeCompactPatch = (payload: string | null): Operation[] => {
     }
 
     const valueLength = readLength(payload, offset)
-    offset = valueLength.offset
+    offset = nextOffset
 
-    const rawValue = payload.slice(offset, offset + valueLength.value)
-    offset += valueLength.value
+    const rawValue = payload.slice(offset, offset + valueLength)
+    offset += valueLength
 
     if (tag === "n") {
       operations.push({ op, path, value: Number(rawValue) } as Operation)
@@ -75,7 +75,10 @@ const opFromCode = (code: string): Operation["op"] => {
   }
 }
 
-const readLength = (payload: string, offset: number): { value: number; offset: number } => {
+// Updated synchronously by readLength to avoid allocating { value, offset } per field
+let nextOffset = 0
+
+const readLength = (payload: string, offset: number): number => {
   let value = 0
   let hasDigits = false
 
@@ -87,8 +90,9 @@ const readLength = (payload: string, offset: number): { value: number; offset: n
     hasDigits = true
   }
 
-  if (!hasDigits || payload[offset] !== ":") throw new Error("Invalid LiveVue patch length prefix")
-  return { value, offset: offset + 1 }
+  if (!hasDigits || payload.charCodeAt(offset) !== 58) throw new Error("Invalid LiveVue patch length prefix")
+  nextOffset = offset + 1
+  return value
 }
 
 const skipDigits = (payload: string, offset: number): number => {
@@ -102,6 +106,10 @@ const skipDigits = (payload: string, offset: number): number => {
 }
 
 export const decodeCompactJson = (value: string): any => {
+  if (value.indexOf("~") === -1) {
+    return JSON.parse(value.replace(/\^/g, '"'))
+  }
+
   return JSON.parse(
     value.replace(/~~|~\^|\^/g, match => {
       if (match === "~~") return "~"

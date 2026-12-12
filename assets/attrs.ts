@@ -19,8 +19,12 @@ export const getAttributeJson = (el: HTMLElement, attributeName: string): Record
  * The slots are converted to a function that returns a div with the innerHTML set to the base64 decoded slot.
  */
 export const getSlots = (el: HTMLElement): SlotMap => {
-  const dataSlots = getAttributeJson(el, "data-slots") || {}
-  return mapValues(dataSlots, base64 => () => h("div", { innerHTML: fromUtf8Base64(base64).trim() }))
+  const dataSlots = getAttributeJson(el, "data-slots")
+  if (!dataSlots) return {}
+  return mapValues(dataSlots, base64 => {
+    const innerHTML = fromUtf8Base64(base64).trim()
+    return () => h("div", { innerHTML })
+  })
 }
 
 export const getDiff = (el: HTMLElement, attributeName: string): Operation[] => {

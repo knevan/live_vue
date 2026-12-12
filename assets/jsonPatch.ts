@@ -4,6 +4,8 @@
  * MIT license
  */
 
+import { toRaw } from "vue"
+
 // Type definitions
 export type Operation =
   | AddOperation
@@ -77,25 +79,95 @@ function unescapePathComponent(path: string): string {
   return path.replace(/~1/g, "/").replace(/~0/g, "~")
 }
 
-/**
- * Resolves a path component that may use special syntax for finding items by ID.
- * If the component starts with $$, it tries to find an array element with matching id.
- * Returns the resolved index or the original component if not using special syntax.
- */
-function resolvePathComponent(component: string, arrayObj: any[]): string | null {
-  if (!component.startsWith("$$")) {
-    return component
+interface DomIdArrayIndex {
+  // Exact __dom_id -> index map while no mid-array shift has occurred; null after a shift
+  indexMap: Map<string, number> | null
+  // Exact set of present __dom_id keys (valid only when hasDuplicates is false)
+  idSet: Set<string>
+  hasDuplicates: boolean
+}
+
+type BatchIndexCache = Map<any[], DomIdArrayIndex>
+
+function getDomId(item: any): string | null {
+  if (item && typeof item === "object" && "__dom_id" in item && item.__dom_id != null) {
+    return String(item.__dom_id)
+  }
+  return null
+}
+
+function getOrBuildIndex(rawArray: any[], cache: BatchIndexCache): DomIdArrayIndex {
+  let entry = cache.get(rawArray)
+  if (entry) return entry
+
+  const indexMap = new Map<string, number>()
+  const idSet = new Set<string>()
+  let hasDuplicates = false
+
+  for (let i = 0; i < rawArray.length; i++) {
+    const domId = getDomId(rawArray[i])
+    if (domId !== null) {
+      if (idSet.has(domId)) {
+        hasDuplicates = true
+      } else {
+        idSet.add(domId)
+        indexMap.set(domId, i)
+      }
+    }
   }
 
+  entry = { indexMap, idSet, hasDuplicates }
+  cache.set(rawArray, entry)
+  return entry
+}
+
+function findDomIdIndex(
+  arrayObj: any[],
+  targetId: any,
+  strict: boolean,
+  cache?: BatchIndexCache
+): number {
+  const raw = toRaw(arrayObj)
+  const targetKey = String(targetId)
+
+  if (cache) {
+    const entry = getOrBuildIndex(raw, cache)
+    if (!entry.hasDuplicates) {
+      if (!entry.idSet.has(targetKey)) {
+        return -1
+      }
+      if (entry.indexMap !== null) {
+        const idx = entry.indexMap.get(targetKey)
+        if (idx !== undefined) {
+          const candidate = raw[idx]
+          if (candidate && typeof candidate === "object" && (strict ? candidate.__dom_id === targetId : candidate.__dom_id == targetId)) {
+            return idx
+          }
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i]
+    if (item && typeof item === "object" && (strict ? item.__dom_id === targetId : item.__dom_id == targetId)) {
+      return i
+    }
+  }
+
+  return -1
+}
+
+function resolveDomIdIndex(component: string, arrayObj: any[], cache?: BatchIndexCache): number | null {
   const targetId = component.substring(2)
-  const index = arrayObj.findIndex(item => item && typeof item === "object" && item.__dom_id == targetId)
+  const index = findDomIdIndex(arrayObj, targetId, false, cache)
 
   if (index === -1) {
     console.warn(`JSON Patch: Item with __dom_id "${targetId}" not found in array, skipping operation`)
     return null
   }
 
-  return index.toString()
+  return index
 }
 
 function readPathSegment(path: string, start: number, end: number): string {
@@ -103,10 +175,14 @@ function readPathSegment(path: string, start: number, end: number): string {
   return segment.indexOf("~") === -1 ? segment : unescapePathComponent(segment)
 }
 
-function resolveArrayIndex(key: string, arrayObj: any[], allowAppend: boolean): number | null {
+function resolveArrayIndex(
+  key: string,
+  arrayObj: any[],
+  allowAppend: boolean,
+  cache?: BatchIndexCache
+): number | null {
   if (key.startsWith("$$")) {
-    const resolved = resolvePathComponent(key, arrayObj)
-    return resolved === null ? null : parseInt(resolved, 10)
+    return resolveDomIdIndex(key, arrayObj, cache)
   }
 
   if (key === "-") return allowAppend ? arrayObj.length : arrayObj.length - 1
@@ -119,25 +195,24 @@ function resolveArrayIndex(key: string, arrayObj: any[], allowAppend: boolean): 
 export function getValueByPointer(document: any, pointer: string): any {
   if (pointer === "") return document
 
-  const keys = pointer.split("/").slice(1) // remove empty first element
   let obj = document
+  let segmentStart = 1
 
-  for (const key of keys) {
-    let resolvedKey = key.indexOf("~") !== -1 ? unescapePathComponent(key) : key
+  while (segmentStart <= pointer.length) {
+    const segmentEnd = pointer.indexOf("/", segmentStart)
+    const end = segmentEnd === -1 ? pointer.length : segmentEnd
+    const resolvedKey = readPathSegment(pointer, segmentStart, end)
 
     if (Array.isArray(obj)) {
-      // Handle special $$id syntax for arrays
-      if (resolvedKey.startsWith("$$")) {
-        const resolved = resolvePathComponent(resolvedKey, obj)
-        if (resolved === null) {
-          return undefined // Item not found
-        }
-        resolvedKey = resolved
-      }
-      obj = obj[resolvedKey === "-" ? obj.length - 1 : parseInt(resolvedKey, 10)]
+      const idx = resolveArrayIndex(resolvedKey, obj, false)
+      if (idx === null) return undefined
+      obj = obj[idx]
     } else {
       obj = obj[resolvedKey]
     }
+
+    if (segmentEnd === -1) break
+    segmentStart = segmentEnd + 1
   }
 
   return obj
@@ -162,7 +237,8 @@ export function applyPatchOperation<T>(
   op: Operation["op"],
   path: string,
   value?: AddOperation["value"],
-  from?: string
+  from?: string,
+  indexCache?: BatchIndexCache
 ): T {
   if (path === "") {
     switch (op) {
@@ -189,7 +265,7 @@ export function applyPatchOperation<T>(
     const key = readPathSegment(path, segmentStart, segmentEnd)
 
     if (Array.isArray(obj)) {
-      const index = resolveArrayIndex(key, obj, false)
+      const index = resolveArrayIndex(key, obj, false, indexCache)
       if (index === null) return document
       obj = obj[index]
     } else {
@@ -202,54 +278,138 @@ export function applyPatchOperation<T>(
   const unescapedKey = readPathSegment(path, segmentStart, path.length)
 
   if (Array.isArray(obj)) {
-    let index: number
-
-    const resolvedIndex = resolveArrayIndex(unescapedKey, obj, true)
+    const resolvedIndex = resolveArrayIndex(unescapedKey, obj, true, indexCache)
     if (resolvedIndex === null) return document
-    index = resolvedIndex
+    const index = resolvedIndex
+    const rawArr = indexCache ? toRaw(obj) : null
+    const cached = rawArr && indexCache ? indexCache.get(rawArr) : undefined
 
     switch (op) {
       case "add":
-        obj.splice(index, 0, value)
+        if (index === obj.length) {
+          obj.push(value)
+          if (cached) {
+            const domId = getDomId(value)
+            if (domId !== null) {
+              if (cached.idSet.has(domId)) {
+                cached.hasDuplicates = true
+              } else {
+                cached.idSet.add(domId)
+                cached.indexMap?.set(domId, index)
+              }
+            }
+          }
+        } else {
+          obj.splice(index, 0, value)
+          if (cached) {
+            const domId = getDomId(value)
+            if (domId !== null) {
+              if (cached.idSet.has(domId)) cached.hasDuplicates = true
+              else cached.idSet.add(domId)
+            }
+            cached.indexMap = null
+          }
+        }
         break
-      case "remove":
-        obj.splice(index, 1)
+      case "remove": {
+        const removedDomId = cached && rawArr ? getDomId(rawArr[index]) : null
+        const isLast = index === obj.length - 1
+        if (isLast) {
+          obj.pop()
+        } else {
+          obj.splice(index, 1)
+        }
+        if (cached) {
+          if (removedDomId !== null && !cached.hasDuplicates) {
+            cached.idSet.delete(removedDomId)
+            cached.indexMap?.delete(removedDomId)
+          }
+          if (!isLast) cached.indexMap = null
+        }
         break
-      case "replace":
+      }
+      case "replace": {
+        const oldDomId = cached && rawArr ? getDomId(rawArr[index]) : null
         obj[index] = value
+        if (cached && !cached.hasDuplicates) {
+          const newDomId = getDomId(value)
+          if (oldDomId !== newDomId) {
+            if (oldDomId !== null) {
+              cached.idSet.delete(oldDomId)
+              cached.indexMap?.delete(oldDomId)
+            }
+            if (newDomId !== null) {
+              if (cached.idSet.has(newDomId)) {
+                cached.hasDuplicates = true
+              } else {
+                cached.idSet.add(newDomId)
+                cached.indexMap?.set(newDomId, index)
+              }
+            }
+          }
+        }
         break
+      }
       case "upsert":
         if (value && typeof value === "object" && "__dom_id" in value) {
-          const existingIndex = obj.findIndex(
-            item => item && typeof item === "object" && item.__dom_id === value.__dom_id
-          )
+          const existingIndex = findDomIdIndex(obj, value.__dom_id, true, indexCache)
 
           if (existingIndex !== -1) {
             obj[existingIndex] = value
           } else {
-            obj.splice(index, 0, value)
+            const insertAtEnd = index === obj.length
+            if (insertAtEnd) {
+              obj.push(value)
+            } else {
+              obj.splice(index, 0, value)
+            }
+            const entry = rawArr && indexCache ? indexCache.get(rawArr) : undefined
+            if (entry) {
+              const domId = getDomId(value)
+              if (domId !== null) {
+                if (entry.idSet.has(domId)) {
+                  entry.hasDuplicates = true
+                } else {
+                  entry.idSet.add(domId)
+                  if (insertAtEnd) entry.indexMap?.set(domId, index)
+                }
+              }
+              if (!insertAtEnd) entry.indexMap = null
+            }
           }
+        } else if (index === obj.length) {
+          obj.push(value)
         } else {
           obj.splice(index, 0, value)
+          if (cached) cached.indexMap = null
         }
         break
-      case "move":
+      case "move": {
         const moveValue = getValueByPointer(document, from || "")
         if (moveValue === undefined) return document
-        applyPatchOperation(document, "remove", from || "")
+        applyPatchOperation(document, "remove", from || "", undefined, undefined, indexCache)
         obj.splice(index, 0, moveValue)
+        if (rawArr && indexCache) indexCache.delete(rawArr)
         break
+      }
       case "copy":
         obj.splice(index, 0, deepClone(getValueByPointer(document, from || "")))
+        if (rawArr && indexCache) indexCache.delete(rawArr)
         break
       case "test":
         break
       case "limit":
         if (value >= 0) {
-          if (value < obj.length) obj.splice(value)
+          if (value < obj.length) {
+            obj.splice(value)
+            if (rawArr && indexCache) indexCache.delete(rawArr)
+          }
         } else {
           const keepCount = Math.abs(value)
-          if (keepCount < obj.length) obj.splice(0, obj.length - keepCount)
+          if (keepCount < obj.length) {
+            obj.splice(0, obj.length - keepCount)
+            if (rawArr && indexCache) indexCache.delete(rawArr)
+          }
         }
         break
     }
@@ -257,36 +417,146 @@ export function applyPatchOperation<T>(
     switch (op) {
       case "add":
       case "replace":
+        if (indexCache && Array.isArray(obj[unescapedKey])) {
+          indexCache.delete(toRaw(obj[unescapedKey]))
+        }
         obj[unescapedKey] = value
         break
       case "remove":
+        if (indexCache && Array.isArray(obj[unescapedKey])) {
+          indexCache.delete(toRaw(obj[unescapedKey]))
+        }
         delete obj[unescapedKey]
         break
-      case "move":
+      case "move": {
         const moveValue = getValueByPointer(document, from || "")
-        applyPatchOperation(document, "remove", from || "")
+        applyPatchOperation(document, "remove", from || "", undefined, undefined, indexCache)
         obj[unescapedKey] = moveValue
         break
+      }
       case "copy":
         obj[unescapedKey] = deepClone(getValueByPointer(document, from || ""))
         break
       case "test":
         break
-      case "limit":
+      case "limit": {
         const targetArray = obj[unescapedKey]
         if (Array.isArray(targetArray)) {
           if (value >= 0) {
-            if (value < targetArray.length) targetArray.splice(value)
+            if (value < targetArray.length) {
+              targetArray.splice(value)
+              if (indexCache) indexCache.delete(toRaw(targetArray))
+            }
           } else {
             const keepCount = Math.abs(value)
-            if (keepCount < targetArray.length) targetArray.splice(0, targetArray.length - keepCount)
+            if (keepCount < targetArray.length) {
+              targetArray.splice(0, targetArray.length - keepCount)
+              if (indexCache) indexCache.delete(toRaw(targetArray))
+            }
           }
         }
         break
+      }
     }
   }
 
   return document
+}
+
+function resolveParentArrayForDomIdRemove(
+  document: any,
+  arrayPath: string,
+  indexCache?: BatchIndexCache
+): any[] | null {
+  let obj = document
+  if (arrayPath === "") return Array.isArray(obj) ? obj : null
+
+  let segmentStart = 1
+  while (segmentStart <= arrayPath.length) {
+    const segmentEnd = arrayPath.indexOf("/", segmentStart)
+    const end = segmentEnd === -1 ? arrayPath.length : segmentEnd
+    const key = readPathSegment(arrayPath, segmentStart, end)
+
+    if (Array.isArray(obj)) {
+      const index = resolveArrayIndex(key, obj, false, indexCache)
+      if (index === null) return null
+      obj = obj[index]
+    } else if (obj != null) {
+      obj = obj[key]
+    } else {
+      return null
+    }
+
+    if (segmentEnd === -1) break
+    segmentStart = segmentEnd + 1
+  }
+
+  return Array.isArray(obj) ? obj : null
+}
+
+function splitDomIdRemovePath(path: string): { arrayPath: string; targetId: string } | null {
+  const lastSlash = path.lastIndexOf("/")
+  if (lastSlash === -1) return null
+  if (path.charCodeAt(lastSlash + 1) !== 36 || path.charCodeAt(lastSlash + 2) !== 36) return null
+  const segment = readPathSegment(path, lastSlash + 1, path.length)
+  if (!segment.startsWith("$$")) return null
+  return { arrayPath: path.slice(0, lastSlash), targetId: segment.substring(2) }
+}
+
+function applyBatchDomIdRemoves(
+  arr: any[],
+  targetIds: string[],
+  indexCache?: BatchIndexCache
+): void {
+  const raw = toRaw(arr)
+  const entry = indexCache ? getOrBuildIndex(raw, indexCache) : undefined
+  const indicesToRemove = new Set<number>()
+
+  for (const targetId of targetIds) {
+    let idx = -1
+    if (entry && !entry.hasDuplicates && entry.indexMap !== null) {
+      const cachedIdx = entry.indexMap.get(targetId)
+      if (cachedIdx !== undefined && !indicesToRemove.has(cachedIdx)) {
+        const candidate = raw[cachedIdx]
+        if (candidate && typeof candidate === "object" && candidate.__dom_id == targetId) {
+          idx = cachedIdx
+        }
+      }
+    }
+    if (idx === -1) {
+      for (let i = 0; i < raw.length; i++) {
+        if (indicesToRemove.has(i)) continue
+        const item = raw[i]
+        if (item && typeof item === "object" && item.__dom_id == targetId) {
+          idx = i
+          break
+        }
+      }
+    }
+    if (idx === -1) {
+      console.warn(`JSON Patch: Item with __dom_id "${targetId}" not found in array, skipping operation`)
+    } else {
+      indicesToRemove.add(idx)
+    }
+  }
+
+  if (indicesToRemove.size === 0) return
+
+  // Compact in a single pass through the reactive Proxy so each surviving element shifts at most once
+  let write = 0
+  let started = false
+  for (let read = 0; read < raw.length; read++) {
+    if (indicesToRemove.has(read)) {
+      started = true
+      continue
+    }
+    if (started) {
+      arr[write] = raw[read]
+    }
+    write++
+  }
+  arr.length = write
+  if (indexCache) indexCache.delete(raw)
 }
 
 /**
@@ -295,9 +565,43 @@ export function applyPatchOperation<T>(
  */
 export function applyPatch<T>(document: T, patch: ReadonlyArray<Operation>): T {
   let result = document
+  const indexCache: BatchIndexCache | undefined = patch.length > 1 ? new Map() : undefined
 
-  for (const operation of patch) {
-    result = applyOperation(result, operation)
+  for (let i = 0; i < patch.length; i++) {
+    const operation = patch[i]
+
+    // Coalesce consecutive $$dom_id remove ops targeting the same array to avoid O(K*N) reactive splices
+    if (operation.op === "remove" && i + 1 < patch.length && patch[i + 1].op === "remove") {
+      const first = splitDomIdRemovePath(operation.path)
+      if (first) {
+        const next = splitDomIdRemovePath(patch[i + 1].path)
+        if (next && next.arrayPath === first.arrayPath) {
+          const targetIds = [first.targetId, next.targetId]
+          let j = i + 2
+          while (j < patch.length && patch[j].op === "remove") {
+            const parsed = splitDomIdRemovePath(patch[j].path)
+            if (!parsed || parsed.arrayPath !== first.arrayPath) break
+            targetIds.push(parsed.targetId)
+            j++
+          }
+          const arr = resolveParentArrayForDomIdRemove(result, first.arrayPath, indexCache)
+          if (arr) {
+            applyBatchDomIdRemoves(arr, targetIds, indexCache)
+            i = j - 1
+            continue
+          }
+        }
+      }
+    }
+
+    result = applyPatchOperation(
+      result,
+      operation.op,
+      operation.path,
+      "value" in operation ? operation.value : undefined,
+      "from" in operation ? operation.from : undefined,
+      indexCache
+    )
   }
 
   return result

@@ -84,4 +84,43 @@ describe("v-inject integration", () => {
 
     vueHook.destroyed!.call(targetContext)
   })
+
+  it("should preserve injected slot wrapper identity across target updates", async () => {
+    const targetContext = createMockLiveViewHook({
+      id: "layout-root-stable",
+      "data-name": "LayoutComponent",
+    })
+
+    const injectorContext = createMockLiveViewHook({
+      id: "page-component-stable",
+      "data-name": "PageComponent",
+      "data-inject": "layout-root-stable",
+    })
+
+    await vueHook.mounted!.call(targetContext)
+    await vueHook.mounted!.call(injectorContext)
+
+    const initialSlotFn = targetContext.vue.slots.default
+    const initialVNode = initialSlotFn()
+
+    // Trigger target updates (both with unchanged and changed base data-slots)
+    vueHook.updated!.call(targetContext)
+    expect(targetContext.vue.slots.default).toBe(initialSlotFn)
+    expect(targetContext.vue.slots.default().type).toBe(initialVNode.type)
+
+    targetContext.el.getAttribute.mockImplementation((name: string) => {
+      if (name === "id") return "layout-root-stable"
+      if (name === "data-name") return "LayoutComponent"
+      if (name === "data-slots") return JSON.stringify({ header: "PGgxPkhlYWRlcjwvaDE+" })
+      return null
+    })
+    vueHook.updated!.call(targetContext)
+
+    expect(targetContext.vue.slots.default).toBe(initialSlotFn)
+    expect(targetContext.vue.slots.default().type).toBe(initialVNode.type)
+    expect(targetContext.vue.slots.header).toBeDefined()
+
+    vueHook.destroyed!.call(injectorContext)
+    vueHook.destroyed!.call(targetContext)
+  })
 })

@@ -990,5 +990,38 @@ describe("limit operation", () => {
       applyPatch(doc, patch)
       expect(doc.arr).toEqual([4, 5, 6, 7])
     })
+
+    it("should batch consecutive $$dom_id removes preserving order, reactivity, and missing-id warnings", () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+      const doc = {
+        items: [
+          { __dom_id: "item-1", name: "One" },
+          { __dom_id: "item-2", name: "Two" },
+          { __dom_id: "item-3", name: "Three" },
+          { __dom_id: "item-4", name: "Four" },
+          { __dom_id: "item-5", name: "Five" },
+        ],
+      }
+      const originalRef = doc.items
+      const patch: Operation[] = [
+        { op: "remove", path: "/items/$$item-2" },
+        { op: "remove", path: "/items/$$missing" },
+        { op: "remove", path: "/items/$$item-4" },
+        { op: "upsert", path: "/items/-", value: { __dom_id: "item-3", name: "Three Updated" } },
+        { op: "upsert", path: "/items/-", value: { __dom_id: "item-6", name: "Six" } },
+      ]
+
+      applyPatch(doc, patch)
+
+      expect(doc.items).toBe(originalRef)
+      expect(doc.items).toEqual([
+        { __dom_id: "item-1", name: "One" },
+        { __dom_id: "item-3", name: "Three Updated" },
+        { __dom_id: "item-5", name: "Five" },
+        { __dom_id: "item-6", name: "Six" },
+      ])
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      warnSpy.mockRestore()
+    })
   })
 })

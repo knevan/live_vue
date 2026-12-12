@@ -11,7 +11,10 @@ const shouldHydrate = (el: HTMLElement): boolean =>
   el.getAttribute("data-ssr") === "true" && el.hasChildNodes()
 
 const destroyedHooks = new WeakSet<object>()
-const lastAppliedDiffs = new WeakMap<object, { propsDiff: string | null; streamsDiff: string | null }>()
+const lastAppliedDiffs = new WeakMap<
+  object,
+  { propsDiff: string | null; streamsDiff: string | null; slots: string | null }
+>()
 
 export const getVueHook = ({ resolve, setup }: LiveVueApp): Hook => ({
   async mounted() {
@@ -30,7 +33,8 @@ export const getVueHook = ({ resolve, setup }: LiveVueApp): Hook => ({
     // actually constructed below.
     const rawPropsDiff = el.getAttribute("data-props-diff")
     const rawStreamsDiff = el.getAttribute("data-streams-diff")
-    lastAppliedDiffs.set(this, { propsDiff: rawPropsDiff, streamsDiff: rawStreamsDiff })
+    const rawSlots = el.getAttribute("data-slots")
+    lastAppliedDiffs.set(this, { propsDiff: rawPropsDiff, streamsDiff: rawStreamsDiff, slots: rawSlots })
 
     const props = reactive(getProps(el, this.liveSocket))
     applyPatch(props, decodeCompactPatch(rawStreamsDiff))
@@ -73,7 +77,7 @@ export const getVueHook = ({ resolve, setup }: LiveVueApp): Hook => ({
     this.vue.app = app
   },
   updated() {
-    const cache = lastAppliedDiffs.get(this) ?? { propsDiff: null, streamsDiff: null }
+    const cache = lastAppliedDiffs.get(this) ?? { propsDiff: null, streamsDiff: null, slots: null }
     if (this.el.getAttribute("data-use-diff") === "true") {
       const rawPropsDiff = this.el.getAttribute("data-props-diff")
       if (rawPropsDiff !== cache.propsDiff) {
@@ -89,13 +93,18 @@ export const getVueHook = ({ resolve, setup }: LiveVueApp): Hook => ({
       cache.streamsDiff = rawStreamsDiff
       applyPatch(this.vue.props, decodeCompactPatch(rawStreamsDiff))
     }
+    const rawSlots = this.el.getAttribute("data-slots")
+    if (rawSlots !== cache.slots) {
+      cache.slots = rawSlots
+      syncSlots(getElementId(this.el as HTMLElement))
+    }
     lastAppliedDiffs.set(this, cache)
-    syncSlots(getElementId(this.el as HTMLElement))
   },
   reconnected() {
     const rawPropsDiff = this.el.getAttribute("data-props-diff")
     const rawStreamsDiff = this.el.getAttribute("data-streams-diff")
-    lastAppliedDiffs.set(this, { propsDiff: rawPropsDiff, streamsDiff: rawStreamsDiff })
+    const rawSlots = this.el.getAttribute("data-slots")
+    lastAppliedDiffs.set(this, { propsDiff: rawPropsDiff, streamsDiff: rawStreamsDiff, slots: rawSlots })
     Object.assign(this.vue.props, getProps(this.el, this.liveSocket))
     applyPatch(this.vue.props, decodeCompactPatch(rawStreamsDiff))
     syncSlots(getElementId(this.el as HTMLElement))

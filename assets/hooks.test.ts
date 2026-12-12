@@ -371,6 +371,34 @@ describe("getVueHook", () => {
       expect(typeof mockHookContext.vue.slots.header).toBe("function")
     })
 
+    it("skips rebuilding slots when data-slots is unchanged during updated", async () => {
+      const initialSlots = JSON.stringify({
+        default: toUtf8Base64("<p>Stable slot</p>"),
+      })
+
+      mockHookContext.el.getAttribute.mockImplementation((name: string) => {
+        if (name === "data-name") return "TestComponent"
+        if (name === "data-props") return JSON.stringify({ count: 1 })
+        if (name === "data-slots") return initialSlots
+        return null
+      })
+
+      await vueHook.mounted!.call(mockHookContext)
+      const originalSlotFn = mockHookContext.vue.slots.default
+
+      mockHookContext.el.getAttribute.mockImplementation((name: string) => {
+        if (name === "data-use-diff") return "true"
+        if (name === "data-props-diff") return "r6:/countn1:2"
+        if (name === "data-slots") return initialSlots
+        return null
+      })
+
+      vueHook.updated!.call(mockHookContext)
+
+      expect(mockHookContext.vue.props.count).toBe(2)
+      expect(mockHookContext.vue.slots.default).toBe(originalSlotFn)
+    })
+
     it("should handle handlers in updated props", () => {
       const newHandlers = { submit: '[["push", {"event": "form-submit"}, "phx-target": null]]' }
 

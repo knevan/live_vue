@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "elixir-idiomatic": {
+      "commit": "ab31658f1585bddd6810065d377d2d88d87ee8d0",
+      "computedHash": "66e71776a6f1f9d3a324300b0fa5b463daa71baddf8601076beb4e2285bfe144",
+      "skillPath": "skills/elixir-idiomatic/SKILL.md",
+      "source": "knevan/elixir-ecosystem",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
