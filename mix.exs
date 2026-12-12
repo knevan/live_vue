@@ -163,7 +163,7 @@ defmodule LiveVue.MixProject do
       {:mix_test_watch, "~> 1.0", only: [:dev, :test], runtime: false},
       {:easy_publish, "~> 0.1", only: [:dev], runtime: false},
       {:excoveralls, "~> 0.18", only: :test},
-      {:makeup_html, "~> 0.1.0", only: :dev, runtime: false},
+      {:makeup_html, "~> 1.0", only: :dev, runtime: false},
       {:styler, "~> 1.5", only: [:dev, :test], runtime: false},
 
       # e2e dependencies
