@@ -88,65 +88,67 @@ defmodule LiveVue do
       </.vue>
   """
   def vue(assigns) do
-    init = assigns.__changed__ == nil
+    changed = assigns.__changed__
+    init = changed == nil
     dead = assigns[:"v-socket"] == nil or not LiveView.connected?(assigns[:"v-socket"])
     use_diff = Map.get(assigns, :"v-diff", @diff_default)
-    use_streams_diff = Enum.any?(assigns, fn {_k, v} -> match?(%LiveStream{}, v) end)
-    render_ssr? = init and dead and Map.get(assigns, :"v-ssr", @ssr_default)
-    {inject_target, inject_slot} = inject_config(assigns)
+    render_ssr? = init and dead and !!Map.get(assigns, :"v-ssr", @ssr_default)
 
-    # if we enable diffs, we use only changed props for all the remaining calculations
-    base_assigns =
-      if use_diff do
-        Enum.filter(assigns, fn {k, _v} -> key_changed(assigns, k) end)
-      else
-        assigns
+    {props, streams, slots, handlers, {inject_target, inject_slot}} =
+      partition_assigns(assigns, use_diff, changed)
+
+    props_diff = if use_diff and not init, do: calculate_props_diff(props, changed), else: []
+    streams_diff = if map_size(streams) > 0, do: calculate_streams_diff(streams, init or dead), else: []
+
+    component_name = Map.get(assigns, :"v-component")
+
+    # require explicit id when no component is specified (headless mode)
+    if is_nil(component_name) and is_nil(assigns[:id]) do
+      raise ArgumentError, "<.vue> without v-component requires an explicit id"
+    end
+
+    rendered_slots = Slots.rendered_slot_map(slots)
+    component_id = Map.get_lazy(assigns, :id, fn -> id(component_name) end)
+
+    # Encode props once when SSR is active so ssr_render and data-props reuse the encoded map
+    encoded_props =
+      if render_ssr? and component_name != nil do
+        if map_size(props) == 0, do: %{}, else: Encoder.encode(props, [])
       end
 
-    props = extract(base_assigns, :props)
-    streams = extract(base_assigns, :streams)
-    slots = extract(base_assigns, :slots)
-    handlers = extract(base_assigns, :handlers)
-    props_diff = if use_diff, do: calculate_props_diff(props, assigns), else: []
-    streams_diff = if use_streams_diff, do: calculate_streams_diff(streams, init or dead), else: []
+    ssr_render =
+      if render_ssr? and component_name != nil do
+        ssr_render(component_id, component_name, encoded_props, rendered_slots, inject_target, inject_slot)
+      end
 
     assigns =
       assigns
       |> Map.put_new(:class, nil)
-      |> Map.put(:__component_name, Map.get(assigns, :"v-component"))
-      |> then(fn assigns ->
-        # require explicit id when no component is specified (headless mode)
-        if is_nil(assigns[:__component_name]) and is_nil(assigns[:id]) do
-          raise ArgumentError, "<.vue> without v-component requires an explicit id"
-        else
-          assigns
-        end
-      end)
-      |> then(fn assigns -> Map.put_new_lazy(assigns, :id, fn -> id(assigns.__component_name) end) end)
+      |> Map.put(:id, component_id)
+      |> Map.put(:__component_name, component_name)
       |> Map.put(:props, props)
+      |> Map.put(:encoded_props, encoded_props)
       # let's compress it a little bit, and decompress it on the client side
       |> Map.put(:props_diff, serialize_patch(props_diff))
       |> Map.put(:streams_diff, serialize_patch(streams_diff))
       |> Map.put(:handlers, handlers)
-      |> Map.put(:slots, Slots.rendered_slot_map(slots))
+      |> Map.put(:slots, rendered_slots)
       |> Map.put(:use_diff, use_diff)
       |> Map.put(:inject_target, inject_target)
       |> Map.put(:inject_slot, inject_slot)
-
-    assigns =
-      Map.put(assigns, :ssr_render, if(render_ssr? && assigns[:__component_name], do: ssr_render(assigns)))
+      |> Map.put(:ssr_render, ssr_render)
 
     computed_changed =
       %{
         # we send initial props only on initial render, later we send only changed props
         props: init or dead or not use_diff,
-        ssr_render: assigns[:ssr_render] != nil,
-        slots: slots != %{},
-        handlers: handlers != %{},
+        ssr_render: ssr_render != nil,
+        slots: map_size(slots) > 0,
+        handlers: map_size(handlers) > 0,
         # we want to send props_diff only when diffing is enabled and non-empty
         props_diff: not init and not dead and use_diff and props_diff != [],
         # we want to send stream_diffs only when there is at least one stream op
-        streams_diff: use_streams_diff and streams_diff != []
+        streams_diff: streams_diff != []
       }
 
     assigns =
@@ -164,7 +166,7 @@ defmodule LiveVue do
     <div
       id={@id}
       data-name={@__component_name}
-      data-props={if(@props == %{}, do: "{}", else: "#{Patch.encode_object(Encoder.encode(@props, []))}")}
+      data-props={if(@props == %{}, do: "{}", else: "#{Patch.encode_object(@encoded_props || Encoder.encode(@props, []))}")}
       data-props-diff={"#{@props_diff}"}
       data-streams-diff={"#{@streams_diff}"}
       data-ssr={(@ssr_render != nil) |> to_string()}
@@ -189,7 +191,7 @@ defmodule LiveVue do
   # For simple values, generates direct replace operations.
   # For complex values (maps, lists), uses Jsonpatch.diff to find minimal changes.
   # Uses LiveVue.Encoder to safely encode structs before diffing.
-  defp calculate_props_diff(props, %{__changed__: changed}) do
+  defp calculate_props_diff(props, changed) do
     # For simple types: changed[k] == true
     # For complex types: changed[k] is the old value
     props
@@ -345,71 +347,106 @@ defmodule LiveVue do
   defp prepare_diff(%{op: op, path: p, value: value}), do: [op, p, value]
   defp prepare_diff(%{op: op, path: p}), do: [op, p]
 
-  defp extract(assigns, type) do
-    Enum.reduce(assigns, %{}, fn {key, value}, acc ->
-      case normalize_key(key, value) do
-        ^type -> Map.put(acc, key, value)
-        {^type, k} -> Map.put(acc, k, value)
-        _ -> acc
+  defp partition_assigns(assigns, use_diff, changed) do
+    {inject_cfg, check_named_inject?} =
+      case Map.get(assigns, :"v-inject") do
+        nil -> {{nil, nil}, true}
+        false -> {{nil, nil}, false}
+        target when is_binary(target) -> {{target, nil}, false}
+        _ -> raise ArgumentError, ~s(v-inject requires a target component id, for example v-inject="vue-layout")
       end
-    end)
+
+    {props, streams, slots, handlers, inject_cfg, _check_named?} =
+      Enum.reduce(assigns, {%{}, %{}, %{}, %{}, inject_cfg, check_named_inject?}, fn
+        {key, _val}, acc
+        when key in ~w"id class v-ssr v-diff v-component v-socket v-inject __changed__ __given__"a ->
+          acc
+
+        {key, [%{__slot__: _}] = val}, {props, streams, slots, handlers, inject_cfg, check_named?} ->
+          if not use_diff or key_changed?(changed, key) do
+            {props, streams, Map.put(slots, key, val), handlers, inject_cfg, check_named?}
+          else
+            {props, streams, slots, handlers, inject_cfg, check_named?}
+          end
+
+        {key, %LiveStream{} = val}, {props, streams, slots, handlers, inject_cfg, check_named?} ->
+          if not use_diff or key_changed?(changed, key) do
+            {props, Map.put(streams, key, val), slots, handlers, inject_cfg, check_named?}
+          else
+            {props, streams, slots, handlers, inject_cfg, check_named?}
+          end
+
+        {key, val}, {props, streams, slots, handlers, inject_cfg, check_named?} ->
+          changed? = not use_diff or key_changed?(changed, key)
+
+          cond do
+            not changed? and not check_named? ->
+              {props, streams, slots, handlers, inject_cfg, false}
+
+            is_atom(key) ->
+              case Atom.to_string(key) do
+                "v-inject:" <> slot ->
+                  if check_named? do
+                    case val do
+                      target when is_binary(target) ->
+                        {props, streams, slots, handlers, {target, slot}, false}
+
+                      v when v in [nil, false] ->
+                        {props, streams, slots, handlers, inject_cfg, true}
+
+                      _ ->
+                        raise ArgumentError,
+                              ~s(v-inject:#{slot} requires a target component id, for example v-inject:#{slot}="vue-layout")
+                    end
+                  else
+                    {props, streams, slots, handlers, inject_cfg, false}
+                  end
+
+                "v-on:" <> event when changed? ->
+                  {props, streams, slots, Map.put(handlers, event, val), inject_cfg, check_named?}
+
+                "v-on:" <> _event ->
+                  {props, streams, slots, handlers, inject_cfg, check_named?}
+
+                _ when changed? ->
+                  {Map.put(props, key, val), streams, slots, handlers, inject_cfg, check_named?}
+
+                _ ->
+                  {props, streams, slots, handlers, inject_cfg, check_named?}
+              end
+
+            changed? ->
+              case key do
+                "v-inject:" <> _slot ->
+                  {props, streams, slots, handlers, inject_cfg, check_named?}
+
+                "v-on:" <> event ->
+                  {props, streams, slots, Map.put(handlers, event, val), inject_cfg, check_named?}
+
+                _ ->
+                  {Map.put(props, key, val), streams, slots, handlers, inject_cfg, check_named?}
+              end
+
+            true ->
+              {props, streams, slots, handlers, inject_cfg, check_named?}
+          end
+      end)
+
+    {props, streams, slots, handlers, inject_cfg}
   end
 
-  defp normalize_key(key, _val)
-       when key in ~w"id class v-ssr v-diff v-component v-socket v-inject __changed__ __given__"a, do: :special
+  defp key_changed?(nil, _key), do: true
+  defp key_changed?(changed, key), do: Map.get(changed, key) != nil
 
-  defp normalize_key(_key, [%{__slot__: _}]), do: :slots
-  defp normalize_key(key, val) when is_atom(key), do: key |> to_string() |> normalize_key(val)
-  defp normalize_key("v-inject:" <> _slot, _val), do: :special
-  defp normalize_key("v-on:" <> key, _val), do: {:handlers, key}
-  defp normalize_key(_key, %LiveStream{}), do: :streams
-  defp normalize_key(_key, _val), do: :props
-
-  defp key_changed(%{__changed__: nil}, _key), do: true
-  defp key_changed(%{__changed__: changed}, key), do: changed[key] != nil
-
-  defp ssr_render(assigns) do
+  defp ssr_render(id, name, encoded_props, rendered_slots, inject_target, inject_slot) do
     component = %{
-      id: assigns.id,
-      name: assigns[:"v-component"],
-      props: Encoder.encode(assigns.props, []),
-      slots: assigns.slots
+      id: id,
+      name: name,
+      props: encoded_props,
+      slots: rendered_slots
     }
 
-    InjectedSSR.prepare(component, assigns.inject_target, assigns.inject_slot)
-  end
-
-  defp inject_config(assigns) do
-    # Check for v-inject (default slot) or v-inject:slotname (named slot)
-    case Map.get(assigns, :"v-inject") do
-      nil -> find_named_inject(assigns)
-      false -> {nil, nil}
-      target when is_binary(target) -> {target, nil}
-      _ -> raise ArgumentError, ~s(v-inject requires a target component id, for example v-inject="vue-layout")
-    end
-  end
-
-  defp find_named_inject(assigns) do
-    Enum.find_value(assigns, {nil, nil}, fn
-      {key, value} when is_atom(key) ->
-        case Atom.to_string(key) do
-          "v-inject:" <> slot when is_binary(value) ->
-            {value, slot}
-
-          "v-inject:" <> _slot when value in [nil, false] ->
-            nil
-
-          "v-inject:" <> slot ->
-            raise ArgumentError,
-                  ~s(v-inject:#{slot} requires a target component id, for example v-inject:#{slot}="vue-layout")
-
-          _ ->
-            nil
-        end
-
-      _ ->
-        nil
-    end)
+    InjectedSSR.prepare(component, inject_target, inject_slot)
   end
 
   defp json(data), do: Jason.encode!(data, escape: :html_safe)

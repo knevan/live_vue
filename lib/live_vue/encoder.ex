@@ -122,15 +122,12 @@ end
 
 defimpl LiveVue.Encoder, for: Phoenix.HTML.Form do
   def encode(%Phoenix.HTML.Form{} = form, opts) do
-    LiveVue.Encoder.encode(
-      %{
-        name: form.name,
-        values: encode_form_values(form, opts),
-        errors: encode_form_errors(form) || %{},
-        valid: get_form_validity(form)
-      },
-      opts
-    )
+    %{
+      name: form.name,
+      values: encode_form_values(form, opts),
+      errors: encode_form_errors(form) || %{},
+      valid: get_form_validity(form)
+    }
   rescue
     error in [Protocol.UndefinedError] ->
       reraise maybe_enhance_error(error), __STACKTRACE__
@@ -302,20 +299,26 @@ defimpl LiveVue.Encoder, for: Phoenix.HTML.Form do
     translate_errors(form.errors)
   end
 
+  defp translate_errors([]), do: %{}
+
   defp translate_errors(errors) do
-    Map.new(errors, fn {field, error} -> {field, error |> List.wrap() |> Enum.map(&translate_error/1)} end)
+    backend = Application.get_env(:live_vue, :gettext_backend, nil)
+    gettext_backend = if backend != nil and Code.ensure_loaded?(Gettext), do: backend
+
+    Map.new(errors, fn {field, error} ->
+      {field, error |> List.wrap() |> Enum.map(&translate_error(&1, gettext_backend))}
+    end)
   end
 
-  defp translate_error({msg, opts}) do
-    backend = Application.get_env(:live_vue, :gettext_backend, nil)
+  defp translate_error({msg, opts}, gettext_backend) do
     count = opts[:count]
 
     cond do
-      backend != nil and count != nil and Code.ensure_loaded?(Gettext) ->
-        apply(Gettext, :dngettext, [backend, "errors", msg, msg, count, opts])
+      gettext_backend != nil and count != nil ->
+        apply(Gettext, :dngettext, [gettext_backend, "errors", msg, msg, count, opts])
 
-      backend != nil and Code.ensure_loaded?(Gettext) ->
-        apply(Gettext, :dgettext, [backend, "errors", msg, opts])
+      gettext_backend != nil ->
+        apply(Gettext, :dgettext, [gettext_backend, "errors", msg, opts])
 
       true ->
         Enum.reduce(opts, msg, fn {key, value}, acc ->
@@ -427,15 +430,12 @@ end
 # Phoenix LiveView AsyncResult struct
 defimpl LiveVue.Encoder, for: Phoenix.LiveView.AsyncResult do
   def encode(%Phoenix.LiveView.AsyncResult{} = struct, opts) do
-    LiveVue.Encoder.encode(
-      %{
-        ok: struct.ok?,
-        loading: struct.loading,
-        failed: encode_failed(struct.failed),
-        result: struct.result
-      },
-      opts
-    )
+    %{
+      ok: struct.ok?,
+      loading: LiveVue.Encoder.encode(struct.loading, opts),
+      failed: struct.failed |> encode_failed() |> LiveVue.Encoder.encode(opts),
+      result: LiveVue.Encoder.encode(struct.result, opts)
+    }
   end
 
   # Unwrap error tuples for JSON compatibility
@@ -453,43 +453,39 @@ defimpl LiveVue.Encoder, for: Phoenix.LiveView.UploadConfig do
         %{ref: key, error: LiveVue.Encoder.encode(value, opts)}
       end)
 
+    errors_by_ref = Enum.group_by(errors, & &1.ref, & &1.error)
+
     entries =
       Enum.map(struct.entries, fn entry ->
-        encoded = LiveVue.Encoder.encode(entry, opts)
-        entry_errors = errors |> Enum.filter(&(&1.ref == entry.ref)) |> Enum.map(& &1.error)
-        Map.put(encoded, :errors, entry_errors)
+        entry
+        |> LiveVue.Encoder.encode(opts)
+        |> Map.put(:errors, Map.get(errors_by_ref, entry.ref, []))
       end)
 
-    LiveVue.Encoder.encode(
-      %{
-        ref: struct.ref,
-        name: struct.name,
-        accept: struct.accept,
-        max_entries: struct.max_entries,
-        auto_upload: struct.auto_upload?,
-        entries: entries,
-        errors: errors
-      },
-      opts
-    )
+    %{
+      ref: struct.ref,
+      name: struct.name,
+      accept: struct.accept,
+      max_entries: struct.max_entries,
+      auto_upload: struct.auto_upload?,
+      entries: entries,
+      errors: errors
+    }
   end
 end
 
 # Explicit implementation of LiveVue.Encoder for UploadEntry
 defimpl LiveVue.Encoder, for: Phoenix.LiveView.UploadEntry do
-  def encode(%Phoenix.LiveView.UploadEntry{} = struct, opts) do
-    LiveVue.Encoder.encode(
-      %{
-        ref: struct.ref,
-        client_name: struct.client_name,
-        client_size: struct.client_size,
-        client_type: struct.client_type,
-        progress: struct.progress,
-        done: struct.done?,
-        valid: struct.valid?,
-        preflighted: struct.preflighted?
-      },
-      opts
-    )
+  def encode(%Phoenix.LiveView.UploadEntry{} = struct, _opts) do
+    %{
+      ref: struct.ref,
+      client_name: struct.client_name,
+      client_size: struct.client_size,
+      client_type: struct.client_type,
+      progress: struct.progress,
+      done: struct.done?,
+      valid: struct.valid?,
+      preflighted: struct.preflighted?
+    }
   end
 end

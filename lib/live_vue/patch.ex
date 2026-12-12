@@ -40,6 +40,8 @@ defmodule LiveVue.Patch do
   Paths are transported as JSON Pointer strings unchanged.
   """
 
+  import Bitwise
+
   @doc """
   Serializes patch maps into a compact binary payload.
 
@@ -60,18 +62,39 @@ defmodule LiveVue.Patch do
   as `~~` and `~^`, so the transform is reversible by `decode_object/1`.
   """
   def encode_object(value) do
-    encoded = Jason.encode!(value)
+    value
+    |> Jason.encode!()
+    |> escape_compact_json()
+  end
 
-    case :binary.match(encoded, ["~", "^"]) do
-      :nomatch ->
-        :binary.replace(encoded, "\"", "^", [:global])
+  defp escape_compact_json(encoded) do
+    encoded
+    |> escape_compact_json(encoded, 0, 0, [])
+    |> :erlang.iolist_to_binary()
+  end
 
-      _ ->
-        encoded
-        |> String.replace("~", "~~")
-        |> String.replace("^", "~^")
-        |> String.replace("\"", "^")
-    end
+  defp escape_compact_json(<<>>, orig, start, len, acc) do
+    acc = if len > 0, do: [binary_part(orig, start, len) | acc], else: acc
+    Enum.reverse(acc)
+  end
+
+  defp escape_compact_json(<<?", rest::binary>>, orig, start, len, acc) do
+    acc = if len > 0, do: [?^, binary_part(orig, start, len) | acc], else: [?^ | acc]
+    escape_compact_json(rest, orig, start + len + 1, 0, acc)
+  end
+
+  defp escape_compact_json(<<?~, rest::binary>>, orig, start, len, acc) do
+    acc = if len > 0, do: ["~~", binary_part(orig, start, len) | acc], else: ["~~" | acc]
+    escape_compact_json(rest, orig, start + len + 1, 0, acc)
+  end
+
+  defp escape_compact_json(<<?^, rest::binary>>, orig, start, len, acc) do
+    acc = if len > 0, do: ["~^", binary_part(orig, start, len) | acc], else: ["~^" | acc]
+    escape_compact_json(rest, orig, start + len + 1, 0, acc)
+  end
+
+  defp escape_compact_json(<<_, rest::binary>>, orig, start, len, acc) do
+    escape_compact_json(rest, orig, start, len + 1, acc)
   end
 
   @doc false
@@ -120,7 +143,7 @@ defmodule LiveVue.Patch do
 
   defp encode_value(value) when is_number(value) do
     encoded = to_string(value)
-    ["n", Integer.to_string(js_string_length(encoded)), ?:, encoded]
+    ["n", Integer.to_string(byte_size(encoded)), ?:, encoded]
   end
 
   defp encode_value(value) when is_binary(value), do: ["s", Integer.to_string(js_string_length(value)), ?:, value]
@@ -133,8 +156,7 @@ defmodule LiveVue.Patch do
   defp parse_ops("", acc), do: acc
 
   defp parse_ops("n" <> rest, acc) do
-    {_nonce, rest} = take_digits(rest)
-    parse_ops(rest, acc)
+    parse_ops(skip_digits(rest), acc)
   end
 
   defp parse_ops(<<code::binary-size(1), rest::binary>>, acc) do
@@ -180,18 +202,18 @@ defmodule LiveVue.Patch do
     end
   end
 
-  defp take_length(payload) do
-    {digits, ":" <> rest} = take_digits(payload)
-    {String.to_integer(digits), rest}
+  defp take_length(<<char, rest::binary>>) when char in ?0..?9 do
+    take_length_digits(rest, char - ?0)
   end
 
-  defp take_digits(payload), do: take_digits(payload, "")
-
-  defp take_digits(<<char, rest::binary>>, acc) when char in ?0..?9 do
-    take_digits(rest, <<acc::binary, char>>)
+  defp take_length_digits(<<char, rest::binary>>, acc) when char in ?0..?9 do
+    take_length_digits(rest, acc * 10 + (char - ?0))
   end
 
-  defp take_digits(rest, acc), do: {acc, rest}
+  defp take_length_digits(<<?:, rest::binary>>, acc), do: {acc, rest}
+
+  defp skip_digits(<<char, rest::binary>>) when char in ?0..?9, do: skip_digits(rest)
+  defp skip_digits(rest), do: rest
 
   defp take_js_string(payload, length), do: take_js_string(payload, payload, length, 0)
 
@@ -206,12 +228,17 @@ defmodule LiveVue.Patch do
     take_js_string(original, rest, remaining - units, bytes + utf8_byte_size(codepoint))
   end
 
+  # Process 6 ASCII bytes at a time (48 bits fits in a BEAM immediate small integer with zero heap allocation)
   defp js_string_length(value), do: js_string_length(value, 0)
   defp js_string_length(<<>>, acc), do: acc
-  defp js_string_length(<<byte, rest::binary>>, acc) when byte < 128, do: js_string_length(rest, acc + 1)
 
-  defp js_string_length(<<codepoint::utf8, rest::binary>>, acc),
-    do: js_string_length(rest, acc + js_code_units(codepoint))
+  defp js_string_length(<<chunk::48, rest::binary>>, acc) when (chunk &&& 0x808080808080) == 0,
+    do: js_string_length(rest, acc + 6)
+
+  defp js_string_length(<<byte, rest::binary>>, acc) when byte < 0x80, do: js_string_length(rest, acc + 1)
+  defp js_string_length(<<byte, _::8, rest::binary>>, acc) when byte < 0xE0, do: js_string_length(rest, acc + 1)
+  defp js_string_length(<<byte, _::16, rest::binary>>, acc) when byte < 0xF0, do: js_string_length(rest, acc + 1)
+  defp js_string_length(<<_::32, rest::binary>>, acc), do: js_string_length(rest, acc + 2)
 
   defp js_code_units(codepoint) when codepoint > 0xFFFF, do: 2
   defp js_code_units(_codepoint), do: 1

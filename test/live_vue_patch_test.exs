@@ -205,6 +205,21 @@ defmodule LiveVuePatchTest do
       complex = %{"tilde" => "~", "caret" => "^", "combo" => "~^\"~"}
       assert complex |> Patch.encode_object() |> Patch.decode_object() == complex
     end
+
+    test "round-trips strings with UTF-8 multi-byte chars across 6-byte ASCII chunk boundaries" do
+      patches =
+        for prefix_len <- 0..7 do
+          prefix = String.duplicate("a", prefix_len)
+
+          %{
+            op: "replace",
+            path: "/k#{prefix_len}",
+            value: "#{prefix}é#{prefix}中#{prefix}🚀#{prefix}"
+          }
+        end
+
+      assert serialize_deserialize(patches) == patches
+    end
   end
 
   defp serialize_deserialize(patches) do
