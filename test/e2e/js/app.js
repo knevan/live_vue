@@ -3,8 +3,8 @@ import { Socket } from "phoenix"
 import { LiveSocket } from "phoenix_live_view"
 
 // live_vue related imports
-import { getHooks, createLiveVue, findComponent } from "live_vue"
-import { h } from "vue"
+import { getHooks, createLiveVue, findComponent, withVaporInterop } from "live_vue"
+import { h, vaporInteropPlugin } from "vue"
 
 // polyfill recommended by Vite https://vitejs.dev/config/build-options#build-modulepreload
 import "vite/modulepreload-polyfill"
@@ -29,7 +29,7 @@ const liveVueApp = createLiveVue({
 let csrfToken = document.querySelector("meta[name='csrf-token']")?.getAttribute("content")
 let liveSocket = new LiveSocket("/live", Socket, {
   params: { _csrf_token: csrfToken },
-  hooks: getHooks(liveVueApp),
+  hooks: getHooks(withVaporInterop(liveVueApp, vaporInteropPlugin)),
 })
 
 // connect if there are any LiveViews on the page

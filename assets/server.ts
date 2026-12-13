@@ -50,7 +50,9 @@ export const getRender = (componentsOrApp: Components | LiveVueOptions, manifest
           // we don't want to mount the app in SSR
           app.mount = (..._args: unknown[]): any => undefined
           // we don't have hook instance in SSR, so we need to mock it
-          app.provide("_live_vue", Object.assign({}, mockLive))
+          const ssrLive = Object.assign({}, mockLive)
+          app.provide("_live_vue", ssrLive)
+          app.config.globalProperties.$live = ssrLive as any
         },
       },
       // @ts-ignore - this is just an IDE issue. the compiler is correctly processing this with the server tsconfig

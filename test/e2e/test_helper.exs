@@ -136,6 +136,9 @@ defmodule LiveVue.E2E.Router do
       live "/reconnect", ReconnectLive
       live "/headless", HeadlessLive
       live "/persistent-layout/:page", PersistentLayoutLive
+      live "/vapor-hybrid", VaporHybridLive
+      live "/vapor-hybrid/inject/:mode", VaporInjectLive
+      live "/vapor-hybrid/:tab", VaporHybridLive
     end
   end
 

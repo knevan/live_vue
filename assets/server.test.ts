@@ -1,7 +1,9 @@
 // @vitest-environment node
 
-import { describe, it, expect } from "vitest"
-import { renderPreloadLink, renderPreloadLinks } from "./server"
+import { describe, it, expect, vi } from "vitest"
+import { defineComponent, h } from "vue"
+import { createLiveVue } from "./app"
+import { getRender, renderPreloadLink, renderPreloadLinks } from "./server"
 
 describe("renderPreloadLink", () => {
   it("returns modulepreload for .js files", () => {
@@ -124,5 +126,27 @@ describe("renderPreloadLinks", () => {
     const result = renderPreloadLinks(["A.vue", "B.vue"], manifest)
     const sharedDepCount = result.split("/assets/shared-dep.js").length - 1
     expect(sharedDepCount).toBe(1)
+  })
+})
+
+describe("getRender SSR context", () => {
+  it("exposes mocked $live via app.config.globalProperties during SSR without warnings", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const LegacyLiveTemplate = defineComponent({
+        render() {
+          const live = (this as any).$live
+          return h("div", { class: "has-global-live" }, String(typeof live?.pushEvent === "function"))
+        },
+      })
+
+      const render = getRender(createLiveVue({ resolve: () => LegacyLiveTemplate }))
+      const html = await render("LegacyLiveTemplate", {}, {})
+
+      expect(html).toContain('<div class="has-global-live">true</div>')
+      expect(warnSpy).not.toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })
