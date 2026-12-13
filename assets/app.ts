@@ -1,4 +1,4 @@
-import { type App, type Component, h } from "vue"
+import { type App, type Component, type Plugin, h } from "vue"
 import type {
   ComponentOrComponentModule,
   ComponentOrComponentPromise,
@@ -64,6 +64,32 @@ export const createLiveVue = ({ resolve, setup }: LiveVueOptions) => {
       let component = resolve(path)
       if (!component) throw new Error(`Component ${path} not found!`)
       return await resolveComponent(component)
+    },
+  }
+}
+
+/**
+ * Wraps a `LiveVueApp` so Vue 3.6's `vaporInteropPlugin` is installed on client apps
+ * before mounting, while keeping `live_vue` free of static Vue 3.6 imports (preserving
+ * Vue 3.4/3.5 compatibility) and safely skipping SSR where `vue`'s Node entry does not
+ * export `vaporInteropPlugin`.
+ */
+export const withVaporInterop = (liveVueApp: LiveVueApp, vaporInteropPlugin?: Plugin<any> | null): LiveVueApp => {
+  if (!vaporInteropPlugin) return liveVueApp
+
+  return {
+    ...liveVueApp,
+    setup: context => {
+      if (context.ssr) return liveVueApp.setup(context)
+
+      const wrappedPlugin: Plugin<[]> = {
+        install(app: App) {
+          app.use(vaporInteropPlugin)
+          app.use(context.plugin)
+        },
+      }
+
+      return liveVueApp.setup({ ...context, plugin: wrappedPlugin })
     },
   }
 }

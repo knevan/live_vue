@@ -10,7 +10,7 @@ export type {
   UploadOptions,
   AsyncResult,
 } from "./types.js"
-export { createLiveVue } from "./app.js"
+export { createLiveVue, withVaporInterop } from "./app.js"
 export { getHooks } from "./hooks.js"
 export { useLiveVue, useLiveEvent, useLiveNavigation, useLiveUpload, useEventReply, useLiveConnection } from "./use.js"
 export {
